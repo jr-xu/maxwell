@@ -48,12 +48,12 @@ maxwell init --preset strict --lang zh
 ## CLI Reference
 
 ```bash
-maxwell --version
+maxwell -V | --version
 maxwell init [path] [--preset strict|ratchet|minimal] [--lang en|zh] [--force] [--hooks-path local|githooks] [--no-hook]
 maxwell install-hook [path] [--hooks-path local|githooks]
-maxwell baseline [path] [--only code,doc,disk,custom] [--config PATH] [--output PATH]
-maxwell check [path] [--only code,doc,disk,custom] [--strict] [--json] [--baseline PATH] [--no-baseline]
-maxwell prune [path] [--strict] [--config PATH]
+maxwell baseline [path] [--root PATH] [--only code,doc,disk,custom] [--config PATH] [--output PATH]
+maxwell check [path] [--root PATH] [--only code,doc,disk,custom] [--config PATH] [--strict] [--json] [--baseline PATH] [--no-baseline]
+maxwell prune [path] [--root PATH] [--strict] [--config PATH]
 ```
 
 ### Exit Codes
@@ -71,13 +71,39 @@ maxwell prune [path] [--strict] [--config PATH]
 - `[[custom_checks]]`: `name`, `command = [...]`, `mode`, `cwd`, `timeout_sec`
 - `[main_gate]`: `enabled`, `branches`, `protected_files`, `require_checklist`, `allow_agent_ack`, `protected_files_require_tty`, `ack_env_var`, `checklist`
 
-Unknown sections or keys fail fast with exit code `2` so typos are never silently ignored.
+Unknown sections or keys fail fast with exit code `2` so typos are never silently ignored. Example snippet (see this repo's [maxwell.toml](https://github.com/jr-xu/maxwell/blob/main/maxwell.toml)):
+
+```toml
+[code.dag]
+"pkg.core" = []
+"pkg.app" = ["pkg.core"]
+
+[baseline]
+file = ".maxwell_baseline.json"
+
+[[custom_checks]]
+name = "ruff"
+command = ["ruff", "check", "."]
+
+[main_gate]
+branches = ["main"]
+protected_files = ["AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "maxwell.toml"]
+```
 
 ## Hook Resolution
 
-The generated POSIX `#!/bin/sh` hook (LF, no BOM) works on Linux, macOS, and Windows MinGit. It checks `$MAXWELL_BIN`, `<repo>/.venv`, `<main_repo>/.venv`, `PATH`, and `~/.local/bin`, then executes a single `_hook-evaluate` call. All checks fail closed on errors.
+The generated POSIX `#!/bin/sh` hook (LF, no BOM) works on Linux, macOS, and Windows MinGit. It checks `$MAXWELL_BIN`, `<repo>/.venv`, `<main_repo>/.venv`, `PATH`, `~/.local/bin`, and a `.venv` Python `-m maxwell` fallback, then executes a single `_hook-evaluate` call. All checks fail closed on errors.
 
-The hook evaluates gates against the current working tree alongside the target commit diff (`protected_files`) and tree snapshot hash (`ack_env_var`). When running `maxwell check --strict` against an editable checkout without `PYTHONPYCACHEPREFIX`, pass `PYTHONDONTWRITEBYTECODE=1` or use `python -B -m maxwell`.
+The hook evaluates gates against the current working tree alongside the target commit diff (`protected_files`) and tree snapshot hash (`ack_env_var`). Note: `install-hook` overwrites any existing `reference-transaction` hook, and `--hooks-path githooks` sets `core.hooksPath` to `.githooks`. For editable checkouts without `PYTHONPYCACHEPREFIX`, run with `PYTHONDONTWRITEBYTECODE=1` or `python -B -m maxwell`.
+
+```text
+$ git commit -m "feat: add parser"
+[WARNING] Protected core file(s) modified: pyproject.toml
+Error: non-interactive terminal; aborting update to refs/heads/main.
+  MAIN_CHECKLIST_ACK=a1b2c3d4e5f6
+$ MAIN_CHECKLIST_ACK=a1b2c3d4e5f6 git commit -m "feat: add parser"
+Approved refs/heads/main via tree snapshot a1b2c3d4e5f6.
+```
 
 ## License
 

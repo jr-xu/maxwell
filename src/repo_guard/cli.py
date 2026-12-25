@@ -272,9 +272,19 @@ def _collect_protected_hits(root: Path, updates: list[tuple[str, str]], protecte
     for ref_name, new_oid in updates:
         base_oid = _git_output(root, "rev-parse", "--verify", "-q", ref_name)
         diff = (
-            _git_output(root, "diff", "--name-only", base_oid, new_oid)
+            _git_output(root, "-c", "core.quotepath=false", "diff", "--name-only", base_oid, new_oid)
             if base_oid
-            else _git_output(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", new_oid)
+            else _git_output(
+                root,
+                "-c",
+                "core.quotepath=false",
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "--root",
+                new_oid,
+            )
         )
         changed.update(line.strip() for line in diff.splitlines() if line.strip())
     return [item for item in protected_files if item in changed]
@@ -411,6 +421,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        enc = getattr(stream, "encoding", "") or ""
+        if reconf is not None and enc and enc.lower().replace("-", "") != "utf8":
+            try:
+                reconf(errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

@@ -14,5 +14,5 @@ Define acceptance criteria first and keep every diff strictly minimal. Fix root 
 - Keep zero runtime dependencies (Python 3.11+ standard library only).
 - Do not add Markdown files outside `repo_guard.toml`'s `allowed_md` whitelist.
 - Perform development in an isolated sibling `git worktree` (`../wt-<task>`) and remove it right after merging to `main`.
-- Before committing, pass `python -B -m pytest -q -o cache_dir=.build/pytest-cache` and `repo-guard check --strict`.
+- Before committing, pass `python -B -m pytest -q -o cache_dir=.build/pytest-cache` and `python -B -m repo_guard check --strict` (or set `PYTHONDONTWRITEBYTECODE=1`).
 - Never commit local usernames, absolute drive/home paths, or secrets.

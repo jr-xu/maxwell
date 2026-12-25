@@ -89,6 +89,7 @@ DEFAULT_CODE_RULES = (
     "tokens",
     "duplicates",
     "complexity",
+    "func_lines",
     "file_lines",
     "dead_code",
 )
@@ -230,9 +231,12 @@ class CodeConfig:
 
     def __post_init__(self) -> None:
         _validate_mode(self.mode, "code.mode")
-
-    @property
-    def enabled(self) -> bool:
+        if self.max_cc < 1:
+            raise ValueError(f"Expected 'code.max_cc' >= 1, got {self.max_cc}")
+        if self.max_func_lines < 0:
+            raise ValueError(f"Expected 'code.max_func_lines' >= 0, got {self.max_func_lines}")
+        if self.max_file_lines < 0:
+            raise ValueError(f"Expected 'code.max_file_lines' >= 0, got {self.max_file_lines}")
         return self.mode != "off"
 
 
@@ -271,6 +275,12 @@ class CustomCheckConfig:
 
     def __post_init__(self) -> None:
         _validate_mode(self.mode, f"custom_checks[{self.name}].mode")
+        if not self.name.strip():
+            raise ValueError("custom_checks requires non-empty 'name'")
+        if not self.command:
+            raise ValueError(f"custom_checks[{self.name}] requires non-empty 'command'")
+        if self.timeout_sec <= 0:
+            raise ValueError(f"Expected 'custom_checks[{self.name}].timeout_sec' > 0, got {self.timeout_sec}")
 
 
 @dataclass(frozen=True)
@@ -293,6 +303,16 @@ class MainGateConfig:
     protected_files_require_tty: bool = False
     ack_env_var: str = "MAIN_CHECKLIST_ACK"
     checklist: str = DEFAULT_CHECKLIST
+
+    def __post_init__(self) -> None:
+        normalized = tuple(_validate_branch_name(b) for b in self.branches)
+        if not normalized:
+            raise ValueError("'main_gate.branches' must not be empty")
+        ack = self.ack_env_var.strip()
+        if not _ENV_VAR_RE.fullmatch(ack):
+            raise ValueError(f"Invalid identifier for 'main_gate.ack_env_var': {ack!r}")
+        object.__setattr__(self, "branches", normalized)
+        object.__setattr__(self, "ack_env_var", ack)
 
 
 @dataclass(frozen=True)
@@ -451,7 +471,7 @@ def _parse_code(section: dict[str, Any]) -> CodeConfig:
         rules=rules,
         warn_rules=warn_rules,
         max_cc=_int_val(section, "max_cc", base.max_cc, min_value=1),
-        max_func_lines=_int_val(section, "max_func_lines", base.max_func_lines, min_value=1),
+        max_func_lines=_int_val(section, "max_func_lines", base.max_func_lines, min_value=0),
         max_file_lines=_int_val(section, "max_file_lines", base.max_file_lines, min_value=0),
         forbidden_tokens=_str_tuple(section, "forbidden_tokens", base.forbidden_tokens),
         duplicate_helpers=_str_tuple(section, "duplicate_helpers", base.duplicate_helpers),
@@ -547,13 +567,9 @@ def _parse_main_gate(section: dict[str, Any]) -> MainGateConfig:
         "[main_gate]",
     )
     base = MainGateConfig()
-    branches = tuple(_validate_branch_name(b) for b in _str_tuple(section, "branches", base.branches))
-    if not branches:
-        raise ValueError("'main_gate.branches' must not be empty")
+    branches = _str_tuple(section, "branches", base.branches)
     checklist = _str_val(section, "checklist", base.checklist).rstrip("\r\n")
-    ack_env_var = _str_val(section, "ack_env_var", base.ack_env_var).strip()
-    if not _ENV_VAR_RE.fullmatch(ack_env_var):
-        raise ValueError(f"Invalid identifier for 'main_gate.ack_env_var': {ack_env_var!r}")
+    ack_env_var = _str_val(section, "ack_env_var", base.ack_env_var)
     return MainGateConfig(
         enabled=_bool_val(section, "enabled", base.enabled),
         branches=branches,

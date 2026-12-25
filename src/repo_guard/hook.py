@@ -53,6 +53,10 @@ if [ -z "$UPDATES" ]; then
 fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$REPO_ROOT" ]; then
+  echo "repo-guard: error: bare repository unsupported; aborting protected branch update." >&2
+  exit 1
+fi
 COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 MAIN_ROOT=""
 if [ -n "$COMMON_DIR" ] && [ -d "$COMMON_DIR/.." ]; then

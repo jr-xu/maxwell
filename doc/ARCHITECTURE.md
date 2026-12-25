@@ -7,7 +7,7 @@
 | `config` | none | Config model, strict TOML validation, segment globber, Python 3.11+ safe FS helpers, default checklists |
 | `baseline` | none | Multiset baseline ratchet: freeze existing debt and block only new regressions |
 | `doc_gate` | `config` | Markdown whitelist, `.gitignore` skip, path ignores, line limits, links/anchors, local-path detection |
-| `code_gate` | `config` | Python AST checks (syntax, DAG, cycles, tokens, duplicates, CC, file lines, dead code) |
+| `code_gate` | `config` | Python AST checks (syntax, DAG, cycles, tokens, duplicates, CC, func/file lines, dead code) |
 | `disk_gate` | `config` | Build whitelist, dir budgets, `__pycache__`, ephemeral roots, Git temp objects, large-file ignores, safe prune |
 | `custom_gate` | `config` | Execute `[[custom_checks]]` external commands with cwd containment and timeouts |
 | `templates` | `config` | Render starter docs and configs for `--preset strict\|ratchet\|minimal` and `--lang en\|zh` |

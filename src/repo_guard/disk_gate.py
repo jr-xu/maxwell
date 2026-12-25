@@ -62,8 +62,11 @@ def _find_pycache_dirs(root: Path, roots: tuple[str, ...]) -> list[Path]:
         for dirpath, dirnames, _ in os.walk(base, topdown=True):
             pruned: list[str] = []
             for name in dirnames:
+                child = Path(dirpath) / name
+                if child.is_symlink() or is_junction_path(child):
+                    continue
                 if name == "__pycache__":
-                    found.append(Path(dirpath) / name)
+                    found.append(child)
                 elif name not in _PYCACHE_SKIP_DIRS:
                     pruned.append(name)
             dirnames[:] = pruned

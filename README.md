@@ -6,7 +6,7 @@ Zero-dependency anti-entropy guardrails for repositories (Python 3.11+ standard 
 
 - **Doc gate**: repo-wide Markdown segment-glob whitelist, `.gitignore` skip, `ignore_files`, line limits, relative link/anchor checks, and Windows/macOS/Linux local-path leak detection.
 - **Disk gate**: `.build/` whitelist and directory budgets, `__pycache__`, ephemeral root dirs, orphaned Git temp objects, tracked large-file detection (`ignore_large_files`), and junction-safe `prune`.
-- **Code gate**: Python AST checks (`syntax_error`, package/module `dag`, `cycles`, `tokens`, `duplicates`, `complexity`, optional `file_lines`, `dead_code`); auto-skips on non-Python repos.
+- **Code gate**: Python AST checks (`syntax_error`, package/module `dag`, `cycles`, `tokens`, `duplicates`, `complexity`, `func_lines`, optional `file_lines`, `dead_code`); auto-skips on non-Python repos.
 - **Custom gate**: `[[custom_checks]]` wraps `ruff`, `eslint`, `tsc`, `pytest`, or any command.
 - **Baseline ratchet**: `repo-guard baseline` freezes existing warnings as a multiset of line-shift-stable fingerprints so legacy repos adopt strict checks on day 1 and block only new regressions.
 - **Branch transaction hook**: a single fast POSIX `/bin/sh` `reference-transaction` hook guards every local update to configured branches (commit, amend, merge, FF, `--no-verify`, cherry-pick, revert, rebase, reset, `branch -f`), with human `/dev/tty` `[y/N]` and optional agent tree-hash ack.
@@ -72,6 +72,8 @@ Unknown sections or keys fail fast with exit code `2` so typos are never silentl
 ## Hook Resolution
 
 The generated POSIX `#!/bin/sh` hook (LF, no BOM) works on Linux, macOS, and Windows MinGit. It checks `$REPO_GUARD_BIN`, `<repo>/.venv`, `<main_repo>/.venv`, `PATH`, and `~/.local/bin`, then executes a single `_hook-evaluate` call. All checks fail closed on errors.
+
+The hook evaluates gates against the current working tree alongside the target commit diff (`protected_files`) and tree snapshot hash (`ack_env_var`). When running `repo-guard check --strict` against an editable checkout without `PYTHONPYCACHEPREFIX`, pass `PYTHONDONTWRITEBYTECODE=1` or use `python -B -m repo_guard`.
 
 ## License
 

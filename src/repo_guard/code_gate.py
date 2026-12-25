@@ -5,13 +5,14 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 
-from repo_guard.config import CodeConfig, match_glob_path
+from repo_guard.config import DEFAULT_CODE_RULES, CodeConfig, is_junction_path, match_glob_path
 
 
-VALID_RULES = ("dag", "cycles", "tokens", "duplicates", "complexity", "file_lines", "dead_code")
+VALID_RULES = DEFAULT_CODE_RULES
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 
@@ -36,12 +37,24 @@ def _matches_any(rel_path: str, patterns: tuple[str, ...]) -> bool:
 
 def _iter_py_files(base_dir: Path, skip_dirs: set[str]) -> list[Path]:
     result: list[Path] = []
-    for path in sorted(base_dir.rglob("*.py")):
-        rel_parts = path.relative_to(base_dir).parts
-        if any(part in skip_dirs or part.endswith(".egg-info") for part in rel_parts):
+    skip_fold = {name.casefold() for name in skip_dirs}
+    stack: list[Path] = [base_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    lowered = entry.name.casefold()
+                    if lowered in skip_fold or lowered.endswith(".egg-info") or entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if not is_junction_path(entry.path):
+                            stack.append(Path(entry.path))
+                    elif lowered.endswith(".py") and entry.is_file(follow_symlinks=False):
+                        result.append(Path(entry.path))
+        except OSError:
             continue
-        result.append(path)
-    return result
+    return sorted(result)
 
 
 def _module_name(src_root: Path, path: Path) -> str:
@@ -327,7 +340,7 @@ def _scan_dead_code(
     for stmt in tree.body:
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if not _is_private_name(stmt.name) or stmt.name in exports:
+        if stmt.decorator_list or not _is_private_name(stmt.name) or stmt.name in exports:
             continue
         if stmt.name in _collect_name_loads(tree, exclude=stmt):
             continue
@@ -360,7 +373,7 @@ def _record_func_metrics(tree: ast.Module, rel_path: str, config: CodeConfig, st
         if cc > config.max_cc:
             state.high_complexity.append({"file": rel_path, "function": node.name, "line": node.lineno, "cc": cc})
         length = (node.end_lineno or node.lineno) - node.lineno + 1
-        if length > config.max_func_lines:
+        if config.max_func_lines > 0 and length > config.max_func_lines:
             state.long_functions.append({"file": rel_path, "function": node.name, "line": node.lineno, "lines": length})
 
 
@@ -434,6 +447,10 @@ def _add_file_checks(add, active_rules: set[str], config: CodeConfig, state: _Sc
         for item in state.high_complexity:
             rel, fn = str(item["file"]), str(item["function"])
             add("complexity", f"{rel}:{item['line']}", f"Function '{fn}' has CC={item['cc']} > {config.max_cc}", f"code|complexity|{rel}|{fn}", rel)
+    if "func_lines" in active_rules and config.max_func_lines > 0:
+        for item in state.long_functions:
+            rel, fn = str(item["file"]), str(item["function"])
+            add("func_lines", f"{rel}:{item['line']}", f"Function '{fn}' has {item['lines']} lines > {config.max_func_lines}", f"code|func_lines|{rel}|{fn}", rel)
     if "file_lines" in active_rules and config.max_file_lines > 0:
         for item in state.long_files:
             rel = str(item["file"])
@@ -470,7 +487,7 @@ def _discover_source_modules(resolved: Path, config: CodeConfig, skip_dirs: set[
             continue
         for path in _iter_py_files(src_dir, skip_dirs):
             if not _matches_any(path.relative_to(resolved).as_posix(), config.ignore_files):
-                file_modules[path] = _module_name(src_dir, path)
+                file_modules.setdefault(path, _module_name(src_dir, path))
     return file_modules
 
 

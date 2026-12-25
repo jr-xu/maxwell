@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from repo_guard.code_gate import check_code
@@ -145,3 +146,65 @@ def test_syntax_error_and_duplicate_rule_ignores(tmp_path: Path) -> None:
     assert res["metrics"]["duplicate_helpers"] == {}
     assert [(c["rule"], c["target"]) for c in res["checks"]] == [("syntax_error", "src/broken.py:1")]
     assert res["blocking_warnings"] == 1
+
+
+def test_func_lines_enforced_and_disableable(tmp_path: Path) -> None:
+    body = "\n".join(f"    x = {i}" for i in range(10))
+    _write(tmp_path, "src/long.py", f"def long_ok():\n{body}\n    return x\n")
+
+    enforced = check_code(tmp_path, CodeConfig(rules=("func_lines",), max_func_lines=5))
+    assert enforced["warnings"] == 1
+    assert enforced["blocking_warnings"] == 1
+    check = enforced["checks"][0]
+    assert check["rule"] == "func_lines"
+    assert check["fingerprint"] == "code|func_lines|src/long.py|long_ok"
+
+    disabled = check_code(tmp_path, CodeConfig(rules=("func_lines",), max_func_lines=0))
+    assert disabled["warnings"] == 0
+    assert disabled["metrics"]["long_functions"] == []
+
+
+def test_dead_code_skips_decorated_private_function(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/app.py",
+        (
+            "def register(fn):\n"
+            "    return fn\n"
+            "@register\n"
+            "def _handler():\n"
+            "    return 1\n"
+            "def _unused():\n"
+            "    return 2\n"
+        ),
+    )
+    res = check_code(tmp_path, CodeConfig(rules=("dead_code",)))
+    unused_priv = {(i["file"], i["function"]) for i in res["metrics"]["unused_private_functions"]}
+    assert unused_priv == {("src/app.py", "_unused")}
+
+
+def test_skip_dirs_pruning_and_overlapping_source_roots(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path, "src/pkg/__init__.py", "")
+    _write(tmp_path, "src/pkg/mod.py", "VALUE = 1\n")
+    _write(tmp_path, "ignored_dir/deep/bad.py", "def broken(:\n")
+    _write(tmp_path, "src/ignored_dir/nested.py", "def broken(:\n")
+
+    scanned: list[Path] = []
+    real_scandir = os.scandir
+
+    def spy_scandir(path):
+        scanned.append(Path(path).resolve())
+        return real_scandir(path)
+
+    monkeypatch.setattr("repo_guard.code_gate.os.scandir", spy_scandir)
+    cfg = CodeConfig(
+        source_roots=("src", "."),
+        extra_reference_roots=(),
+        skip_dirs=("ignored_dir",),
+        dag={"pkg": ()},
+    )
+    res = check_code(tmp_path, cfg)
+    assert res["warnings"] == 0
+    assert res["metrics"]["packages"] == ["pkg"]
+    assert res["metrics"]["file_count"] == 2
+    assert all("ignored_dir" not in p.parts for p in scanned)

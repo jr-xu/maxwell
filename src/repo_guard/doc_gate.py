@@ -13,7 +13,12 @@ from urllib.parse import unquote
 from repo_guard.config import DocsConfig, is_junction_path, match_glob_path
 
 
-_LOCAL_PATH_RE = re.compile(r"(?<![a-z0-9_])[a-z]:[\\/]|[\\/](?:Users|home)[\\/]", re.I | re.ASCII)
+_LOCAL_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]"
+    r"|(?<![A-Za-z0-9_./:-])[\\/]Users[\\/][A-Za-z0-9._-]+"
+    r"|(?<![A-Za-z0-9_./:-])[\\/]home[\\/][a-z_][a-z0-9._-]*[\\/]",
+    re.ASCII,
+)
 _REGEX_EXAMPLE_RE = re.compile(
     r"""(?:\bre\.compile\(\s*r?|(?:正则(?:表达式)?|\bregex)\s*[：:]?\s*)(['"`]).*?\1""",
     re.I,
@@ -120,7 +125,9 @@ def _check_links(root: Path, source: Path, lines: list[str], skip_fold: set[str]
             if not target.exists():
                 yield href, f"line {number}: broken link target '{href}'"
             elif fragment and target.suffix.lower() == ".md" and target.is_file():
-                if unquote(fragment) not in get_anchors(target):
+                frag = unquote(fragment)
+                anchors = get_anchors(target)
+                if frag not in anchors and frag.lower() not in anchors:
                     yield href, f"line {number}: missing anchor '{href}'"
 
 

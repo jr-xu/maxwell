@@ -62,7 +62,7 @@ def test_line_limits_links_and_anchors(tmp_path: Path) -> None:
         "README.md",
         (
             "# Start\n"
-            "[ok](#start) [h](doc/ARCHITECTURE.md#接口-api) "
+            "[ok](#start) [upper](#Start) [h](doc/ARCHITECTURE.md#接口-api) "
             "[dup](doc/ARCHITECTURE.md#接口-api-1) [id](doc/ARCHITECTURE.md#custom) "
             "[sp](doc/prd/a%20b.md#%E7%AB%A0%E8%8A%82) [ext](https://example.org#x)\n"
             "`[ignored](missing.md)`\n"
@@ -82,12 +82,29 @@ def test_local_path_detection(tmp_path: Path) -> None:
     drive = "Z" + ":"
     users = "/" + "Users" + "/"
     home = "/" + "home" + "/"
-    _put(tmp_path, "README.md", f"`{drive}\\work`\n{home}alice/proj\n[web](https://example.org{users}a)\n")
+    _put(
+        tmp_path,
+        "README.md",
+        (
+            f"`{drive}\\work`\n"
+            f"{users}alice/proj\n"
+            f"{home}alice/proj\n"
+            "GET /users/profile\n"
+            "/users/{id}\n"
+            "/home/dashboard\n"
+            f"[web](https://example.org{users}a)\n"
+        ),
+    )
     _put(tmp_path, "cfg.toml", f'path = "{drive}/secret"\n')
     cfg = DocsConfig(path_scan_extra=("cfg.toml",), line_limits={})
     res = check_docs(tmp_path, cfg)
     warns = [(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"]
-    assert warns == [("local_path", "README.md"), ("local_path", "README.md"), ("local_path", "cfg.toml")]
+    assert warns == [
+        ("local_path", "README.md"),
+        ("local_path", "README.md"),
+        ("local_path", "README.md"),
+        ("local_path", "cfg.toml"),
+    ]
 
 
 def test_skips_gitignored_markdown_files(tmp_path: Path) -> None:

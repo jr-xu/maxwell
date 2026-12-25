@@ -273,3 +273,43 @@ def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
     assert r5.returncode != 0
     assert "interactive terminal confirmation is required" in comb5
     assert "MAIN_CHECKLIST_ACK=" not in comb5
+
+
+def test_hook_detects_non_ascii_protected_file(tmp_path: Path) -> None:
+    repo = tmp_path / "unicode"
+    _bootstrap_repo(repo, python_repo=False)
+    shim = _make_runner_shim(tmp_path)
+    base_env = {"REPO_GUARD_BIN": str(shim)}
+
+    (repo / "repo_guard.toml").write_text(
+        '[docs]\nallowed_md = ["AGENTS.md", "README.md", "doc/*.md", "架构.md"]\n'
+        '[code]\nmode = "off"\n'
+        '[main_gate]\nbranches = ["main"]\nprotected_files = ["架构.md"]\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    (repo / "架构.md").write_text("# 架构\n", encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "repo_guard.toml", "架构.md")
+    r_first = _run_git(repo, "commit", "-m", "add unicode protected file", extra_env=base_env)
+    comb_first = r_first.stdout + "\n" + r_first.stderr
+    assert r_first.returncode != 0
+    assert "[WARNING] Protected core file(s) modified: 架构.md" in comb_first
+    match = _ACK_RE.search(comb_first)
+    assert match is not None
+    r_ok = _run_git(
+        repo,
+        "commit",
+        "-m",
+        "add unicode protected file",
+        extra_env={**base_env, "MAIN_CHECKLIST_ACK": match.group(1)},
+    )
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    assert "[WARNING] Protected core file(s) modified: 架构.md" in (r_ok.stdout + r_ok.stderr)
+
+    # Modify existing non-ASCII protected file (covers git diff path, not just diff-tree)
+    (repo / "架构.md").write_text("# 架构 v2\n", encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "架构.md")
+    r_mod = _run_git(repo, "commit", "-m", "update unicode protected file", extra_env=base_env)
+    comb_mod = r_mod.stdout + "\n" + r_mod.stderr
+    assert r_mod.returncode != 0
+    assert "[WARNING] Protected core file(s) modified: 架构.md" in comb_mod

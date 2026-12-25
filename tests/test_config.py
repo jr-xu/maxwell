@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from repo_guard.config import DEFAULT_CHECKLIST, RepoGuardConfig, load_config
+from repo_guard.config import (
+    DEFAULT_CHECKLIST,
+    CodeConfig,
+    CustomCheckConfig,
+    MainGateConfig,
+    RepoGuardConfig,
+    load_config,
+)
 
 
 def test_load_config_returns_defaults_when_missing(tmp_path: Path) -> None:
@@ -149,3 +156,31 @@ def test_load_config_strict_validation(tmp_path: Path) -> None:
         (tmp_path / "repo_guard.toml").write_text(toml_text, encoding="utf-8")
         with pytest.raises(ValueError, match=pattern):
             load_config(tmp_path)
+
+
+def test_dataclass_direct_validation() -> None:
+    mg = MainGateConfig(branches=("refs/heads/main",), ack_env_var=" MY_ACK ")
+    assert mg.branches == ("main",)
+    assert mg.ack_env_var == "MY_ACK"
+
+    with pytest.raises(ValueError, match="Invalid branch name"):
+        MainGateConfig(branches=("main; bad",))
+    with pytest.raises(ValueError, match="must not be empty"):
+        MainGateConfig(branches=())
+    with pytest.raises(ValueError, match="ack_env_var"):
+        MainGateConfig(ack_env_var="BAD-VAR")
+
+    assert CodeConfig(max_func_lines=0).max_func_lines == 0
+    with pytest.raises(ValueError, match="max_cc"):
+        CodeConfig(max_cc=0)
+    with pytest.raises(ValueError, match="max_func_lines"):
+        CodeConfig(max_func_lines=-1)
+    with pytest.raises(ValueError, match="max_file_lines"):
+        CodeConfig(max_file_lines=-1)
+
+    with pytest.raises(ValueError, match="name"):
+        CustomCheckConfig(name="", command=("python",))
+    with pytest.raises(ValueError, match="command"):
+        CustomCheckConfig(name="ok", command=())
+    with pytest.raises(ValueError, match="timeout_sec"):
+        CustomCheckConfig(name="ok", command=("python",), timeout_sec=0)

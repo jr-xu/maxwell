@@ -66,3 +66,23 @@ def test_prune_strict_cleans_ephemeral(tmp_path: Path) -> None:
     assert main(["prune", str(tmp_path), "--strict"]) == 0
     assert not (tmp_path / "src" / "__pycache__").exists()
     assert not (tmp_path / ".pytest_cache").exists()
+
+
+def test_init_flat_layout_python_repo(tmp_path: Path, capsys) -> None:
+    _init_git(tmp_path)
+    (tmp_path / "mypkg").mkdir()
+    (tmp_path / "mypkg" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "mypkg" / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_core.py").write_text("from mypkg import core\nUSE = core\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "flat"\n', encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Flat\n", encoding="utf-8")
+
+    assert main(["init", str(tmp_path), "--no-hook"]) == 0
+    capsys.readouterr()
+    assert main(["check", str(tmp_path), "--strict", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    code_gate = next(g for g in payload["gates"] if g["gate"] == "code")
+    assert code_gate["skipped"] is False
+    assert code_gate["metrics"]["file_count"] == 2
+    assert payload["warnings"] == 0

@@ -87,6 +87,7 @@ class DocsConfig:
     )
     check_links: bool = True
     check_local_paths: bool = True
+    ignore_gitignored: bool = True
     path_scan_extra: tuple[str, ...] = ()
     skip_dirs: tuple[str, ...] = DEFAULT_DOCS_SKIP
 
@@ -201,6 +202,7 @@ def _parse_docs(section: dict[str, Any]) -> DocsConfig:
         line_limits=limits,
         check_links=_bool_val(section, "check_links", base.check_links),
         check_local_paths=_bool_val(section, "check_local_paths", base.check_local_paths),
+        ignore_gitignored=_bool_val(section, "ignore_gitignored", base.ignore_gitignored),
         path_scan_extra=_str_tuple(section, "path_scan_extra", base.path_scan_extra),
         skip_dirs=_str_tuple(section, "skip_dirs", base.skip_dirs),
     )

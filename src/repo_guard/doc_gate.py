@@ -8,6 +8,7 @@ from html import unescape
 import os
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import unquote
 
 from repo_guard.config import DocsConfig
@@ -140,6 +141,24 @@ def _check_links(root: Path, source: Path, lines: list[str], skip_fold: set[str]
                     yield f"line {number}: missing anchor '{href}'"
 
 
+def _gitignored_paths(root: Path, rel_paths: list[str]) -> set[str]:
+    if not rel_paths or not (root / ".git").exists():
+        return set()
+    completed = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "--stdin", "-z"],
+        input="\0".join(rel_paths).encode("utf-8"),
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode not in (0, 1):
+        return set()
+    return {
+        raw.decode("utf-8", errors="replace").replace("\\", "/")
+        for raw in completed.stdout.split(b"\0")
+        if raw
+    }
+
+
 def _check_local_paths(lines: list[str]):
     for number, line in enumerate(lines, 1):
         without_urls = _URL_RE.sub("", line)
@@ -176,13 +195,24 @@ def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
     def get_anchors(path: Path) -> set[str]:
         return _extract_anchors(read_lines(path))
 
-    allowed_md_files: list[Path] = []
-    md_count = 0
+    discovered_md: list[tuple[Path, Path]] = []
     for path in sorted(_iter_files(resolved, skip_fold)):
         if not path.name.lower().endswith(".md"):
             continue
+        discovered_md.append((path, path.relative_to(resolved)))
+
+    ignored_md = (
+        _gitignored_paths(resolved, [rel.as_posix() for _, rel in discovered_md])
+        if config.ignore_gitignored
+        else set()
+    )
+
+    allowed_md_files: list[Path] = []
+    md_count = 0
+    for path, rel in discovered_md:
+        if rel.as_posix() in ignored_md:
+            continue
         md_count += 1
-        rel = path.relative_to(resolved)
         if any(match_md_pattern(rel.parts, pat) for pat in config.allowed_md):
             allowed_md_files.append(path)
         else:

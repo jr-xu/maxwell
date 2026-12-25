@@ -39,8 +39,19 @@ def render_architecture_md() -> str:
 """
 
 
-def render_config_toml(*, has_python_src: bool) -> str:
-    source_roots = '["src"]' if has_python_src else "[]"
+def render_config_toml(*, has_python_src: bool, flat_layout: bool = False) -> str:
+    if has_python_src and flat_layout:
+        source_roots = '["."]'
+        skip_block = (
+            '\nskip_dirs = ["__pycache__", ".git", ".venv", ".build", '
+            '"node_modules", "dist", "build", "tests", "scripts", "data", "frontend"]'
+        )
+    elif has_python_src:
+        source_roots = '["src"]'
+        skip_block = ""
+    else:
+        source_roots = "[]"
+        skip_block = ""
     return f"""[docs]
 allowed_md = [
     "AGENTS.md",
@@ -52,6 +63,7 @@ allowed_md = [
 ]
 check_links = true
 check_local_paths = true
+ignore_gitignored = true
 
 [docs.line_limits]
 "AGENTS.md" = 55
@@ -65,7 +77,7 @@ extra_reference_roots = ["tests", "scripts"]
 max_cc = 35
 max_func_lines = 120
 forbidden_tokens = []
-duplicate_helpers = []
+duplicate_helpers = []{skip_block}
 
 [code.dag]
 

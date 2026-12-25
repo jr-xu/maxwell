@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 
 from repo_guard.config import DocsConfig
 from repo_guard.doc_gate import check_docs, match_md_pattern
@@ -86,3 +87,14 @@ def test_local_path_detection(tmp_path: Path) -> None:
     res = check_docs(tmp_path, cfg)
     warns = [(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"]
     assert warns == [("local_path", "README.md"), ("local_path", "cfg.toml")]
+
+
+def test_skips_gitignored_markdown_files(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True)
+    _put(tmp_path, ".gitignore", "/persona.md\n")
+    _put(tmp_path, "persona.md", "# local ignored\n")
+    _put(tmp_path, "PLAN.md", "# stray tracked candidate\n")
+    _put(tmp_path, "README.md", "# ok\n")
+    res = check_docs(tmp_path, DocsConfig(line_limits={}))
+    warns = {(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"}
+    assert warns == {("unexpected_md", "PLAN.md")}

@@ -15,14 +15,32 @@ from repo_guard.hook import install_hook
 from repo_guard.templates import render_agents_md, render_architecture_md, render_config_toml
 
 
-def _detect_python_src(root: Path) -> bool:
-    for candidate in (root / "pyproject.toml",):
-        if candidate.is_file():
-            return True
+_NON_PACKAGE_DIRS = frozenset({
+    "tests",
+    "scripts",
+    "docs",
+    "doc",
+    "frontend",
+    "data",
+    ".git",
+    ".venv",
+    ".build",
+    "node_modules",
+})
+
+
+def _detect_python_layout(root: Path) -> tuple[bool, bool]:
     src_dir = root / "src"
     if src_dir.is_dir() and any(src_dir.rglob("*.py")):
-        return True
-    return False
+        return (True, False)
+    for child in root.iterdir():
+        if not child.is_dir() or child.name in _NON_PACKAGE_DIRS or child.name.startswith("."):
+            continue
+        if any(child.rglob("*.py")):
+            return (True, True)
+    if (root / "pyproject.toml").is_file():
+        return (True, False)
+    return (False, False)
 
 
 def _write_if_needed(path: Path, content: str, *, force: bool) -> str:
@@ -36,9 +54,9 @@ def _write_if_needed(path: Path, content: str, *, force: bool) -> str:
 def _cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.path).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    has_py = _detect_python_src(root)
+    has_py, flat_layout = _detect_python_layout(root)
     targets = (
-        (root / CONFIG_FILENAME, render_config_toml(has_python_src=has_py)),
+        (root / CONFIG_FILENAME, render_config_toml(has_python_src=has_py, flat_layout=flat_layout)),
         (root / "AGENTS.md", render_agents_md()),
         (root / "doc" / "ARCHITECTURE.md", render_architecture_md()),
     )

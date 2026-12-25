@@ -20,6 +20,9 @@
 uv tool install maxwell-demon
 # 或：pip install maxwell-demon
 
+# 从 GitHub 安装
+uv tool install git+https://github.com/jr-xu/maxwell
+
 # 从本地源码可编辑安装
 uv tool install --editable .
 # 若 ~/.local/bin 不在 PATH 中，执行一次并重开终端：

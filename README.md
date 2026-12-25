@@ -20,6 +20,9 @@ Requires Python 3.11+ and Git 2.31+.
 uv tool install maxwell-demon
 # Or: pip install maxwell-demon
 
+# From GitHub
+uv tool install git+https://github.com/jr-xu/maxwell
+
 # From a local checkout (recommended for development)
 uv tool install --editable .
 # If ~/.local/bin is not yet on PATH:

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Zero-dependency anti-entropy guardrails for docs, disk hygiene, Python AST checks, custom checks, and branch transactions"
 readme = "README.md"
 license = { file = "LICENSE" }
-authors = [{ name = "maxwell contributors" }]
+authors = [{ name = "jingran.xu", email = "jingran.x@gmail.com" }]
 requires-python = ">=3.11"
 keywords = [
     "maxwell",
@@ -37,6 +37,11 @@ dev = ["pytest>=8.3,<10"]
 
 [project.scripts]
 maxwell = "maxwell.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/jr-xu/maxwell"
+Repository = "https://github.com/jr-xu/maxwell"
+Issues = "https://github.com/jr-xu/maxwell/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/maxwell"]

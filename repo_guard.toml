@@ -3,6 +3,7 @@ mode = "strict"
 allowed_md = [
     "AGENTS.md",
     "README.md",
+    "README.zh-CN.md",
     "doc/ARCHITECTURE.md",
 ]
 check_links = true
@@ -16,15 +17,16 @@ path_scan_extra = [
 
 [docs.line_limits]
 "AGENTS.md" = 55
-"README.md" = 80
+"README.md" = 120
+"README.zh-CN.md" = 120
 "doc/ARCHITECTURE.md" = 60
 
 [code]
 mode = "strict"
 source_roots = ["src"]
 extra_reference_roots = ["tests"]
-max_cc = 35
-max_func_lines = 120
+max_cc = 20
+max_func_lines = 90
 max_file_lines = 0
 
 [code.dag]
@@ -37,6 +39,7 @@ max_file_lines = 0
 "repo_guard.templates" = ["repo_guard.config"]
 "repo_guard.hook" = ["repo_guard.config"]
 "repo_guard.cli" = [
+    "repo_guard",
     "repo_guard.config",
     "repo_guard.baseline",
     "repo_guard.custom_gate",

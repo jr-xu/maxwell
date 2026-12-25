@@ -1,11 +1,15 @@
-"""Configuration model, shared glob matcher, and TOML loader for repo-guard."""
+"""Configuration model, Python 3.11+ helpers, glob matcher, and TOML loader."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import fnmatch
+import os
 from pathlib import Path
 import re
+import shutil
+import stat
+import sys
 import tomllib
 from typing import Any
 
@@ -13,8 +17,29 @@ from typing import Any
 CONFIG_FILENAME = "repo_guard.toml"
 VALID_MODES = ("strict", "warn", "off")
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+_TOP_LEVEL_KEYS = frozenset({"docs", "code", "disk", "custom_checks", "baseline", "main_gate"})
 
 DEFAULT_CHECKLIST = """========================================
+   Protected-Branch Pre-Update Checklist
+========================================
+1. Goal & Scope First
+  [ ] Acceptance criteria (expected behavior and edge cases) are clear
+  [ ] Every diff line directly serves the task; no drive-by refactors
+  [ ] Changes stay minimal without touching unrelated modules or APIs
+
+2. Restrained Abstraction, Zero Bloat
+  [ ] No speculative configs, hooks, or extension points for future needs
+  [ ] No unnecessary classes, layers, patterns, or external dependencies
+  [ ] No dead code, unused variables, or trivial single-use wrappers
+
+3. Root-Cause Fixes, No Special Cases
+  [ ] Fixes address the underlying rule/logic rather than surface symptoms
+  [ ] No hardcoded branches for specific test inputs, IDs, or single cases
+  [ ] Tests cover the boundary conditions of this class of problem
+========================================"""
+
+DEFAULT_CHECKLIST_ZH = """========================================
    合入受保护分支前代码原则检查清单
 ========================================
 1. 目标与边界先行
@@ -79,6 +104,36 @@ DEFAULT_CODE_SKIP = (
 )
 
 
+def is_junction_path(path: Path | str) -> bool:
+    """Return True for Windows NTFS junctions without crashing on Python 3.11."""
+    fn = getattr(os.path, "isjunction", None)
+    return bool(fn(path)) if fn is not None else False
+
+
+def _on_rm_error(func: Any, path: str, _exc: Any) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
+def safe_rmtree(path: Path) -> None:
+    """Delete a file/directory safely on Python 3.11+ without traversing links or junctions."""
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_symlink() or is_junction_path(path):
+        return
+    if path.is_dir():
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_on_rm_error)
+        else:
+            shutil.rmtree(path, onerror=_on_rm_error)
+    else:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink(missing_ok=True)
+
+
 def _match_segments(
     parts: tuple[str, ...],
     pat_parts: tuple[str, ...],
@@ -110,9 +165,28 @@ def match_glob_path(rel_posix: str, pattern: str) -> bool:
     return _match_segments(tuple(norm_path.split("/")), tuple(norm_pat.split("/")))
 
 
+def _validate_mode(mode: str, label: str = "mode") -> None:
+    if mode not in VALID_MODES:
+        raise ValueError(f"Expected {label} in {VALID_MODES}, got {mode!r}")
+
+
+def _validate_branch_name(raw: str) -> str:
+    branch = raw.removeprefix("refs/heads/").strip()
+    invalid = (
+        not branch
+        or not _BRANCH_RE.fullmatch(branch)
+        or branch.startswith(("/", "."))
+        or branch.endswith(("/", "."))
+        or ".." in branch
+        or "//" in branch
+    )
+    if invalid:
+        raise ValueError(f"Invalid branch name in 'main_gate.branches': {raw!r}")
+    return branch
+
+
 @dataclass(frozen=True)
 class DocsConfig:
-    enabled: bool = True
     mode: str = "strict"
     allowed_md: tuple[str, ...] = DEFAULT_ALLOWED_MD
     line_limits: dict[str, int] = field(
@@ -129,10 +203,16 @@ class DocsConfig:
     path_scan_extra: tuple[str, ...] = ()
     skip_dirs: tuple[str, ...] = DEFAULT_DOCS_SKIP
 
+    def __post_init__(self) -> None:
+        _validate_mode(self.mode, "docs.mode")
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off"
+
 
 @dataclass(frozen=True)
 class CodeConfig:
-    enabled: bool = True
     mode: str = "strict"
     source_roots: tuple[str, ...] = ("src",)
     extra_reference_roots: tuple[str, ...] = ("tests", "scripts")
@@ -148,10 +228,16 @@ class CodeConfig:
     rule_ignores: dict[str, tuple[str, ...]] = field(default_factory=dict)
     skip_dirs: tuple[str, ...] = DEFAULT_CODE_SKIP
 
+    def __post_init__(self) -> None:
+        _validate_mode(self.mode, "code.mode")
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off"
+
 
 @dataclass(frozen=True)
 class DiskConfig:
-    enabled: bool = True
     mode: str = "strict"
     build_dir: str = ".build"
     allowed_build_entries: tuple[str, ...] = (
@@ -167,6 +253,13 @@ class DiskConfig:
     max_tracked_file_kb: float = 1024.0
     ignore_large_files: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        _validate_mode(self.mode, "disk.mode")
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off"
+
 
 @dataclass(frozen=True)
 class CustomCheckConfig:
@@ -175,6 +268,9 @@ class CustomCheckConfig:
     mode: str = "strict"
     cwd: str = "."
     timeout_sec: float = 120.0
+
+    def __post_init__(self) -> None:
+        _validate_mode(self.mode, f"custom_checks[{self.name}].mode")
 
 
 @dataclass(frozen=True)
@@ -209,6 +305,12 @@ class RepoGuardConfig:
     main_gate: MainGateConfig = field(default_factory=MainGateConfig)
 
 
+def _reject_unknown_keys(section: dict[str, Any], allowed: frozenset[str], label: str) -> None:
+    unknown = sorted(set(section) - allowed)
+    if unknown:
+        raise ValueError(f"Unknown config key(s) in {label}: {', '.join(unknown)}")
+
+
 def _str_tuple(raw: dict[str, Any], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
     if key not in raw:
         return default
@@ -227,22 +329,27 @@ def _bool_val(raw: dict[str, Any], key: str, default: bool) -> bool:
     return value
 
 
-def _int_val(raw: dict[str, Any], key: str, default: int) -> int:
+def _int_val(raw: dict[str, Any], key: str, default: int, *, min_value: int = 1) -> int:
     if key not in raw:
         return default
     value = raw[key]
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError(f"Expected int for '{key}'")
+    if value < min_value:
+        raise ValueError(f"Expected '{key}' >= {min_value}, got {value}")
     return value
 
 
-def _float_val(raw: dict[str, Any], key: str, default: float) -> float:
+def _float_val(raw: dict[str, Any], key: str, default: float, *, positive: bool = True) -> float:
     if key not in raw:
         return default
     value = raw[key]
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"Expected number for '{key}'")
-    return float(value)
+    num = float(value)
+    if positive and num <= 0:
+        raise ValueError(f"Expected '{key}' > 0, got {num}")
+    return num
 
 
 def _str_val(raw: dict[str, Any], key: str, default: str) -> str:
@@ -254,20 +361,14 @@ def _str_val(raw: dict[str, Any], key: str, default: str) -> str:
     return value
 
 
-def _mode_val(
-    raw: dict[str, Any],
-    key: str,
-    default: str,
-    *,
-    legacy_enabled_key: str | None = None,
-) -> str:
-    if key in raw:
-        value = raw[key]
+def _mode_val(raw: dict[str, Any], default: str, section_name: str) -> str:
+    if "mode" in raw:
+        value = raw["mode"]
         if not isinstance(value, str) or value not in VALID_MODES:
-            raise ValueError(f"Expected mode in {VALID_MODES} for '{key}', got {value!r}")
+            raise ValueError(f"Expected mode in {VALID_MODES} for '{section_name}.mode', got {value!r}")
         return value
-    if legacy_enabled_key and legacy_enabled_key in raw:
-        return default if _bool_val(raw, legacy_enabled_key, True) else "off"
+    if "enabled" in raw:
+        return default if _bool_val(raw, "enabled", True) else "off"
     return default
 
 
@@ -280,19 +381,38 @@ def _str_tuple_table(raw: dict[str, Any], key: str) -> dict[str, tuple[str, ...]
     return {str(k): _str_tuple(table, str(k), ()) for k in table}
 
 
+def _validate_rule_names(names: tuple[str, ...] | list[str], label: str) -> None:
+    valid = set(DEFAULT_CODE_RULES)
+    unknown = sorted(set(names) - valid)
+    if unknown:
+        raise ValueError(f"Unknown rule(s) in '{label}': {', '.join(unknown)}; valid={list(DEFAULT_CODE_RULES)}")
+
+
 def _parse_docs(section: dict[str, Any]) -> DocsConfig:
+    if not isinstance(section, dict):
+        raise ValueError("Expected table for 'docs'")
+    _reject_unknown_keys(
+        section,
+        frozenset({
+            "enabled", "mode", "allowed_md", "line_limits", "check_links",
+            "check_local_paths", "ignore_gitignored", "ignore_files",
+            "path_scan_extra", "skip_dirs",
+        }),
+        "[docs]",
+    )
     base = DocsConfig()
     limits = base.line_limits
     if "line_limits" in section:
         raw_limits = section["line_limits"]
         if not isinstance(raw_limits, dict):
             raise ValueError("Expected table for 'docs.line_limits'")
-        limits = {str(k): int(v) for k, v in raw_limits.items()}
-    mode = _mode_val(section, "mode", base.mode, legacy_enabled_key="enabled")
-    enabled = _bool_val(section, "enabled", mode != "off")
+        limits = {}
+        for k, v in raw_limits.items():
+            if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                raise ValueError(f"Expected positive int for 'docs.line_limits.{k}', got {v!r}")
+            limits[str(k)] = v
     return DocsConfig(
-        enabled=enabled and mode != "off",
-        mode=mode,
+        mode=_mode_val(section, base.mode, "docs"),
         allowed_md=_str_tuple(section, "allowed_md", base.allowed_md),
         line_limits=limits,
         check_links=_bool_val(section, "check_links", base.check_links),
@@ -305,57 +425,76 @@ def _parse_docs(section: dict[str, Any]) -> DocsConfig:
 
 
 def _parse_code(section: dict[str, Any]) -> CodeConfig:
+    if not isinstance(section, dict):
+        raise ValueError("Expected table for 'code'")
+    _reject_unknown_keys(
+        section,
+        frozenset({
+            "enabled", "mode", "source_roots", "extra_reference_roots", "rules",
+            "warn_rules", "max_cc", "max_func_lines", "max_file_lines",
+            "forbidden_tokens", "duplicate_helpers", "dag", "ignore_files",
+            "rule_ignores", "skip_dirs",
+        }),
+        "[code]",
+    )
     base = CodeConfig()
-    mode = _mode_val(section, "mode", base.mode, legacy_enabled_key="enabled")
-    enabled = _bool_val(section, "enabled", mode != "off")
+    rules = _str_tuple(section, "rules", base.rules)
+    warn_rules = _str_tuple(section, "warn_rules", base.warn_rules)
+    rule_ignores = _str_tuple_table(section, "rule_ignores")
+    _validate_rule_names(rules, "code.rules")
+    _validate_rule_names(warn_rules, "code.warn_rules")
+    _validate_rule_names(list(rule_ignores), "code.rule_ignores")
     return CodeConfig(
-        enabled=enabled and mode != "off",
-        mode=mode,
+        mode=_mode_val(section, base.mode, "code"),
         source_roots=_str_tuple(section, "source_roots", base.source_roots),
-        extra_reference_roots=_str_tuple(
-            section, "extra_reference_roots", base.extra_reference_roots
-        ),
-        rules=_str_tuple(section, "rules", base.rules),
-        warn_rules=_str_tuple(section, "warn_rules", base.warn_rules),
-        max_cc=_int_val(section, "max_cc", base.max_cc),
-        max_func_lines=_int_val(section, "max_func_lines", base.max_func_lines),
-        max_file_lines=_int_val(section, "max_file_lines", base.max_file_lines),
+        extra_reference_roots=_str_tuple(section, "extra_reference_roots", base.extra_reference_roots),
+        rules=rules,
+        warn_rules=warn_rules,
+        max_cc=_int_val(section, "max_cc", base.max_cc, min_value=1),
+        max_func_lines=_int_val(section, "max_func_lines", base.max_func_lines, min_value=1),
+        max_file_lines=_int_val(section, "max_file_lines", base.max_file_lines, min_value=0),
         forbidden_tokens=_str_tuple(section, "forbidden_tokens", base.forbidden_tokens),
         duplicate_helpers=_str_tuple(section, "duplicate_helpers", base.duplicate_helpers),
         dag=_str_tuple_table(section, "dag"),
         ignore_files=_str_tuple(section, "ignore_files", base.ignore_files),
-        rule_ignores=_str_tuple_table(section, "rule_ignores"),
+        rule_ignores=rule_ignores,
         skip_dirs=_str_tuple(section, "skip_dirs", base.skip_dirs),
     )
 
 
 def _parse_disk(section: dict[str, Any]) -> DiskConfig:
+    if not isinstance(section, dict):
+        raise ValueError("Expected table for 'disk'")
+    _reject_unknown_keys(
+        section,
+        frozenset({
+            "enabled", "mode", "build_dir", "allowed_build_entries", "build_limit_mb",
+            "dir_budgets", "pycache_roots", "ephemeral_root_dirs",
+            "check_git_garbage", "max_tracked_file_kb", "ignore_large_files",
+        }),
+        "[disk]",
+    )
     base = DiskConfig()
     budgets = base.dir_budgets
     if "dir_budgets" in section:
         raw_budgets = section["dir_budgets"]
         if not isinstance(raw_budgets, dict):
             raise ValueError("Expected table for 'disk.dir_budgets'")
-        budgets = {str(k): float(v) for k, v in raw_budgets.items()}
-    mode = _mode_val(section, "mode", base.mode, legacy_enabled_key="enabled")
-    enabled = _bool_val(section, "enabled", mode != "off")
+        budgets = {}
+        for k, v in raw_budgets.items():
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or float(v) <= 0:
+                raise ValueError(f"Expected positive number for 'disk.dir_budgets.{k}', got {v!r}")
+            budgets[str(k)] = float(v)
     return DiskConfig(
-        enabled=enabled and mode != "off",
-        mode=mode,
+        mode=_mode_val(section, base.mode, "disk"),
         build_dir=_str_val(section, "build_dir", base.build_dir),
-        allowed_build_entries=_str_tuple(
-            section, "allowed_build_entries", base.allowed_build_entries
-        ),
+        allowed_build_entries=_str_tuple(section, "allowed_build_entries", base.allowed_build_entries),
         build_limit_mb=_float_val(section, "build_limit_mb", base.build_limit_mb),
         dir_budgets=budgets,
         pycache_roots=_str_tuple(section, "pycache_roots", base.pycache_roots),
-        ephemeral_root_dirs=_str_tuple(
-            section, "ephemeral_root_dirs", base.ephemeral_root_dirs
-        ),
+        ephemeral_root_dirs=_str_tuple(section, "ephemeral_root_dirs", base.ephemeral_root_dirs),
         check_git_garbage=_bool_val(section, "check_git_garbage", base.check_git_garbage),
-        max_tracked_file_kb=_float_val(
-            section, "max_tracked_file_kb", base.max_tracked_file_kb
-        ),
+        max_tracked_file_kb=_float_val(section, "max_tracked_file_kb", base.max_tracked_file_kb),
         ignore_large_files=_str_tuple(section, "ignore_large_files", base.ignore_large_files),
     )
 
@@ -365,26 +504,25 @@ def _parse_custom_checks(raw_items: Any) -> tuple[CustomCheckConfig, ...]:
         return ()
     if not isinstance(raw_items, list):
         raise ValueError("Expected array of tables for 'custom_checks'")
+    allowed = frozenset({"name", "command", "mode", "cwd", "timeout_sec"})
     parsed: list[CustomCheckConfig] = []
     for index, item in enumerate(raw_items):
         if not isinstance(item, dict):
             raise ValueError(f"Expected table for custom_checks[{index}]")
+        _reject_unknown_keys(item, allowed, f"custom_checks[{index}]")
         name = _str_val(item, "name", "").strip()
         if not name:
             raise ValueError(f"custom_checks[{index}] requires non-empty 'name'")
         command = _str_tuple(item, "command", ())
         if not command:
             raise ValueError(f"custom_checks[{index}] ({name}) requires non-empty 'command'")
-        timeout_sec = _float_val(item, "timeout_sec", 120.0)
-        if timeout_sec <= 0:
-            raise ValueError(f"custom_checks[{index}] ({name}) 'timeout_sec' must be > 0")
         parsed.append(
             CustomCheckConfig(
                 name=name,
                 command=command,
-                mode=_mode_val(item, "mode", "strict"),
+                mode=_mode_val(item, "strict", f"custom_checks[{index}]"),
                 cwd=_str_val(item, "cwd", "."),
-                timeout_sec=timeout_sec,
+                timeout_sec=_float_val(item, "timeout_sec", 120.0),
             )
         )
     return tuple(parsed)
@@ -393,18 +531,32 @@ def _parse_custom_checks(raw_items: Any) -> tuple[CustomCheckConfig, ...]:
 def _parse_baseline(section: dict[str, Any]) -> BaselineConfig:
     if not isinstance(section, dict):
         raise ValueError("Expected table for 'baseline'")
+    _reject_unknown_keys(section, frozenset({"file"}), "[baseline]")
     return BaselineConfig(file=_str_val(section, "file", "").strip())
 
 
 def _parse_main_gate(section: dict[str, Any]) -> MainGateConfig:
+    if not isinstance(section, dict):
+        raise ValueError("Expected table for 'main_gate'")
+    _reject_unknown_keys(
+        section,
+        frozenset({
+            "enabled", "branches", "protected_files", "require_checklist",
+            "allow_agent_ack", "protected_files_require_tty", "ack_env_var", "checklist",
+        }),
+        "[main_gate]",
+    )
     base = MainGateConfig()
+    branches = tuple(_validate_branch_name(b) for b in _str_tuple(section, "branches", base.branches))
+    if not branches:
+        raise ValueError("'main_gate.branches' must not be empty")
     checklist = _str_val(section, "checklist", base.checklist).rstrip("\r\n")
     ack_env_var = _str_val(section, "ack_env_var", base.ack_env_var).strip()
     if not _ENV_VAR_RE.fullmatch(ack_env_var):
         raise ValueError(f"Invalid identifier for 'main_gate.ack_env_var': {ack_env_var!r}")
     return MainGateConfig(
         enabled=_bool_val(section, "enabled", base.enabled),
-        branches=_str_tuple(section, "branches", base.branches),
+        branches=branches,
         protected_files=_str_tuple(section, "protected_files", base.protected_files),
         require_checklist=_bool_val(section, "require_checklist", base.require_checklist),
         allow_agent_ack=_bool_val(section, "allow_agent_ack", base.allow_agent_ack),
@@ -422,6 +574,7 @@ def load_config(root: Path, config_path: Path | None = None) -> RepoGuardConfig:
     if not target.is_file():
         return RepoGuardConfig()
     data = tomllib.loads(target.read_text(encoding="utf-8-sig"))
+    _reject_unknown_keys(data, _TOP_LEVEL_KEYS, "repo_guard.toml")
     return RepoGuardConfig(
         docs=_parse_docs(data.get("docs", {})),
         code=_parse_code(data.get("code", {})),

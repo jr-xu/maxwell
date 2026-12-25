@@ -5,9 +5,30 @@ build-backend = "hatchling.build"
 [project]
 name = "repo-guard"
 version = "0.1.0"
-description = "Zero-dependency anti-entropy guardrails for docs, disk hygiene, Python AST checks, and main-branch transactions"
+description = "Zero-dependency anti-entropy guardrails for docs, disk hygiene, Python AST checks, custom checks, and branch transactions"
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "repo-guard contributors" }]
 requires-python = ">=3.11"
+keywords = [
+    "git-hooks",
+    "code-quality",
+    "anti-entropy",
+    "ast",
+    "linter",
+    "zero-dependency",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = []
 
 [project.optional-dependencies]

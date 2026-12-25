@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tomllib
 from typing import Sequence
 
+from repo_guard import __version__
 from repo_guard.baseline import apply_baseline, extract_baseline_counts, load_baseline, save_baseline
 from repo_guard.code_gate import check_code
 from repo_guard.config import CONFIG_FILENAME, RepoGuardConfig, load_config
@@ -14,21 +20,19 @@ from repo_guard.custom_gate import check_custom
 from repo_guard.disk_gate import check_disk, prune_ephemeral
 from repo_guard.doc_gate import check_docs
 from repo_guard.hook import install_hook
-from repo_guard.templates import VALID_PRESETS, render_agents_md, render_architecture_md, render_config_toml
+from repo_guard.templates import (
+    VALID_LANGS,
+    VALID_PRESETS,
+    render_agents_md,
+    render_architecture_md,
+    render_config_toml,
+)
 
 
 DEFAULT_BASELINE_FILENAME = ".repo_guard_baseline.json"
 _NON_PACKAGE_DIRS = frozenset({
-    "tests",
-    "scripts",
-    "docs",
-    "doc",
-    "frontend",
-    "data",
-    ".git",
-    ".venv",
-    ".build",
-    "node_modules",
+    "tests", "scripts", "docs", "doc", "frontend", "data",
+    ".git", ".venv", ".build", "node_modules",
 })
 _CANDIDATE_PROTECTED = (
     "AGENTS.md",
@@ -57,8 +61,7 @@ def _detect_python_layout(root: Path) -> tuple[bool, bool]:
 def _detect_protected_files(root: Path) -> tuple[str, ...]:
     defaults = ["AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "repo_guard.toml"]
     found = [rel for rel in _CANDIDATE_PROTECTED if (root / rel).is_file()]
-    merged = list(dict.fromkeys([*defaults, *found]))
-    return tuple(merged)
+    return tuple(dict.fromkeys([*defaults, *found]))
 
 
 def _write_if_needed(path: Path, content: str, *, force: bool) -> str:
@@ -91,9 +94,18 @@ def _run_gates(root: Path, config: RepoGuardConfig, selected: set[str]) -> list[
     return results
 
 
-def _resolve_baseline_path(root: Path, config: RepoGuardConfig, override: Path | None) -> Path | None:
+def _resolve_baseline_path(
+    root: Path,
+    config: RepoGuardConfig,
+    override: Path | None,
+    *,
+    require_exists: bool = False,
+) -> Path | None:
     if override is not None:
-        return override if override.is_absolute() else (root / override).resolve()
+        target = override if override.is_absolute() else (root / override).resolve()
+        if require_exists and not target.is_file():
+            raise FileNotFoundError(f"Baseline file not found: {target}")
+        return target
     if config.baseline.file:
         return (root / config.baseline.file).resolve()
     return None
@@ -104,26 +116,24 @@ def _cmd_init(args: argparse.Namespace) -> int:
     root.mkdir(parents=True, exist_ok=True)
     has_py, flat_layout = _detect_python_layout(root)
     protected = _detect_protected_files(root) if args.preset == "ratchet" else None
-
-    targets: list[tuple[Path, str]] = [
+    targets = [
         (
             root / CONFIG_FILENAME,
             render_config_toml(
                 has_python_src=has_py,
                 flat_layout=flat_layout,
                 preset=args.preset,
+                lang=args.lang,
                 detected_protected=protected,
             ),
         ),
-        (root / "AGENTS.md", render_agents_md()),
+        (root / "AGENTS.md", render_agents_md(args.lang)),
     ]
     has_alt_arch = (root / "docs" / "architecture.md").is_file()
     if args.preset != "ratchet" or not has_alt_arch or args.force:
-        targets.append((root / "doc" / "ARCHITECTURE.md", render_architecture_md()))
-
+        targets.append((root / "doc" / "ARCHITECTURE.md", render_architecture_md(args.lang)))
     for path, content in targets:
-        status = _write_if_needed(path, content, force=args.force)
-        print(f"[{status}] {path.relative_to(root).as_posix()}")
+        print(f"[{_write_if_needed(path, content, force=args.force)}] {path.relative_to(root).as_posix()}")
 
     if args.preset == "ratchet":
         config = load_config(root)
@@ -138,8 +148,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if not args.no_hook:
         if (root / ".git").exists():
             config = load_config(root)
-            hook_path = install_hook(root, config.main_gate, mode=args.hooks_path)
-            print(f"[hook] {hook_path}")
+            print(f"[hook] {install_hook(root, config.main_gate, mode=args.hooks_path)}")
         else:
             print("[skipped] Git repository not initialized; run 'repo-guard install-hook' after 'git init'")
     return 0
@@ -148,71 +157,70 @@ def _cmd_init(args: argparse.Namespace) -> int:
 def _cmd_install_hook(args: argparse.Namespace) -> int:
     root = Path(args.path).resolve()
     config = load_config(root)
-    hook_path = install_hook(root, config.main_gate, mode=args.hooks_path)
-    print(f"[hook] {hook_path}")
+    print(f"[hook] {install_hook(root, config.main_gate, mode=args.hooks_path)}")
     return 0
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
     root = Path(args.root or args.path).resolve()
     config = load_config(root, args.config)
-    selected = _parse_only(args.only)
     output = _resolve_baseline_path(root, config, args.output) or (root / DEFAULT_BASELINE_FILENAME)
-    counts = extract_baseline_counts(_run_gates(root, config, selected))
+    counts = extract_baseline_counts(_run_gates(root, config, _parse_only(args.only)))
     save_baseline(output, counts)
     rel = output.relative_to(root).as_posix() if output.is_relative_to(root) else str(output)
     print(f"[baseline] {rel} (frozen={sum(counts.values())}, keys={len(counts)})")
     return 0
 
 
+def _format_gate_summary(results: list[dict[str, object]], stats: dict[str, int]) -> str:
+    lines: list[str] = []
+    for gate_result in results:
+        gate = gate_result["gate"]
+        if gate_result["skipped"]:
+            lines.append(f"[{gate}] skipped ({gate_result.get('reason', '')})")
+            continue
+        lines.append(
+            f"[{gate}] mode={gate_result['mode']} blocking={gate_result['blocking_warnings']} "
+            f"warnings={gate_result['warnings']} baselined={gate_result['baselined_warnings']} "
+            f"info={gate_result['info']}"
+        )
+        for item in gate_result["checks"]:
+            if item.get("baselined"):
+                continue
+            tag = "blocking" if item.get("blocking") else item["level"]
+            lines.append(f"  [{tag}] {item['rule']}  {item['target']}  {item['message']}")
+    lines.append(
+        f"total_blocking={sum(int(i['blocking_warnings']) for i in results)} "
+        f"total_warnings={sum(int(i['warnings']) for i in results)} "
+        f"baselined={sum(int(i['baselined_warnings']) for i in results)} "
+        f"stale_baseline={stats['stale']} "
+        f"total_info={sum(int(i['info']) for i in results)}"
+    )
+    return "\n".join(lines)
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.root or args.path).resolve()
     config = load_config(root, args.config)
-    selected = _parse_only(args.only)
-    results = _run_gates(root, config, selected)
-
-    baseline_stats = {"matched": 0, "stale": 0}
-    baseline_path = None if args.no_baseline else _resolve_baseline_path(root, config, args.baseline)
+    results = _run_gates(root, config, _parse_only(args.only))
+    stats = {"matched": 0, "stale": 0}
+    baseline_path = None if args.no_baseline else _resolve_baseline_path(root, config, args.baseline, require_exists=True)
     if baseline_path is not None and baseline_path.is_file():
-        baseline_stats = apply_baseline(results, load_baseline(baseline_path))
+        stats = apply_baseline(results, load_baseline(baseline_path))
 
-    total_warnings = sum(int(item["warnings"]) for item in results)
     total_blocking = sum(int(item["blocking_warnings"]) for item in results)
-    total_baselined = sum(int(item["baselined_warnings"]) for item in results)
-    total_info = sum(int(item["info"]) for item in results)
-    payload = {
-        "warnings": total_warnings,
-        "blocking_warnings": total_blocking,
-        "baselined_warnings": total_baselined,
-        "stale_baseline": baseline_stats["stale"],
-        "info": total_info,
-        "gates": results,
-    }
-
     if args.json:
+        payload = {
+            "warnings": sum(int(item["warnings"]) for item in results),
+            "blocking_warnings": total_blocking,
+            "baselined_warnings": sum(int(item["baselined_warnings"]) for item in results),
+            "stale_baseline": stats["stale"],
+            "info": sum(int(item["info"]) for item in results),
+            "gates": results,
+        }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        for gate_result in results:
-            gate = gate_result["gate"]
-            if gate_result["skipped"]:
-                print(f"[{gate}] skipped ({gate_result.get('reason', '')})")
-                continue
-            print(
-                f"[{gate}] mode={gate_result['mode']} blocking={gate_result['blocking_warnings']} "
-                f"warnings={gate_result['warnings']} baselined={gate_result['baselined_warnings']} "
-                f"info={gate_result['info']}"
-            )
-            for item in gate_result["checks"]:
-                if item.get("baselined"):
-                    continue
-                tag = "blocking" if item.get("blocking") else item["level"]
-                print(f"  [{tag}] {item['rule']}  {item['target']}  {item['message']}")
-        print(
-            f"total_blocking={total_blocking} total_warnings={total_warnings} "
-            f"baselined={total_baselined} stale_baseline={baseline_stats['stale']} "
-            f"total_info={total_info}"
-        )
-
+        print(_format_gate_summary(results, stats))
     return int(args.strict and total_blocking > 0)
 
 
@@ -223,35 +231,123 @@ def _cmd_prune(args: argparse.Namespace) -> int:
     for rel in removed:
         print(f"[removed] {rel}")
     print(f"removed={len(removed)}")
-    if args.strict:
-        report = check_disk(root, config.disk)
-        print(f"[disk] warnings={report['warnings']} info={report['info']}")
-        for item in report["checks"]:
-            print(f"  [{item['level']}] {item['rule']}  {item['target']}  {item['message']}")
-        return int(int(report["blocking_warnings"]) > 0)
-    return 0
+    if not args.strict:
+        return 0
+    report = check_disk(root, config.disk)
+    print(f"[disk] warnings={report['warnings']} info={report['info']}")
+    for item in report["checks"]:
+        print(f"  [{item['level']}] {item['rule']}  {item['target']}  {item['message']}")
+    return int(int(report["blocking_warnings"]) > 0)
 
 
-def _cmd_hook_config(args: argparse.Namespace) -> int:
-    root = Path(args.root or args.path).resolve()
+def _git_output(root: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+def _compute_updates_digest(root: Path, updates: list[tuple[str, str]]) -> tuple[str, str]:
+    entries: list[tuple[str, str]] = []
+    for ref_name, new_oid in updates:
+        tree_oid = _git_output(root, "rev-parse", "--verify", "-q", f"{new_oid}^{{tree}}") or new_oid
+        entries.append((ref_name, tree_oid))
+    if len(entries) == 1:
+        full = entries[0][1]
+        return full[:12], full
+    payload = "".join(f"{ref}:{tree}\n" for ref, tree in sorted(entries))
+    full = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return full[:12], full
+
+
+def _collect_protected_hits(root: Path, updates: list[tuple[str, str]], protected_files: tuple[str, ...]) -> list[str]:
+    if not protected_files:
+        return []
+    changed: set[str] = set()
+    for ref_name, new_oid in updates:
+        base_oid = _git_output(root, "rev-parse", "--verify", "-q", ref_name)
+        diff = (
+            _git_output(root, "diff", "--name-only", base_oid, new_oid)
+            if base_oid
+            else _git_output(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", new_oid)
+        )
+        changed.update(line.strip() for line in diff.splitlines() if line.strip())
+    return [item for item in protected_files if item in changed]
+
+
+def _cmd_hook_evaluate(args: argparse.Namespace) -> int:
+    updates = [
+        (parts[0], parts[1])
+        for line in sys.stdin.read().splitlines()
+        if len(parts := line.strip().split()) == 2
+    ]
+    if not updates:
+        return 0
+    root = Path(args.root).resolve()
     config = load_config(root, args.config)
     mg = config.main_gate
-    if args.field == "enabled":
-        print("true" if mg.enabled else "false")
-    elif args.field == "protected-files":
-        for item in mg.protected_files:
-            print(item)
-    elif args.field == "require-checklist":
-        print("true" if mg.require_checklist else "false")
-    elif args.field == "allow-agent-ack":
-        print("true" if mg.allow_agent_ack else "false")
-    elif args.field == "protected-files-require-tty":
-        print("true" if mg.protected_files_require_tty else "false")
-    elif args.field == "ack-env-var":
-        print(mg.ack_env_var)
-    elif args.field == "checklist":
-        print(mg.checklist)
-    return 0
+    if not mg.enabled:
+        return 0
+
+    results = _run_gates(root, config, {"code", "doc", "disk", "custom"})
+    stats = {"matched": 0, "stale": 0}
+    baseline_path = _resolve_baseline_path(root, config, None)
+    if baseline_path is not None and baseline_path.is_file():
+        stats = apply_baseline(results, load_baseline(baseline_path))
+
+    refs_label = ", ".join(ref for ref, _ in updates)
+    if sum(int(i["blocking_warnings"]) for i in results) > 0:
+        print(f"\n[repo-guard gate failed] Aborting update to {refs_label}:", file=sys.stderr)
+        print(_format_gate_summary(results, stats), file=sys.stderr)
+        return 1
+
+    protected_hits = _collect_protected_hits(root, updates, mg.protected_files)
+    if not mg.require_checklist:
+        if protected_hits:
+            print(f"[WARNING] Protected core file(s) modified: {', '.join(protected_hits)}", file=sys.stderr)
+        return 0
+
+    short_hash, full_hash = _compute_updates_digest(root, updates)
+    can_agent_ack = mg.allow_agent_ack and not (mg.protected_files_require_tty and protected_hits)
+    ack = os.environ.get(mg.ack_env_var, "").strip()
+    if can_agent_ack and ack in (short_hash, full_hash):
+        if protected_hits:
+            print(f"[WARNING] Protected core file(s) modified: {', '.join(protected_hits)}", file=sys.stderr)
+        print(f"Approved {refs_label} via tree snapshot {short_hash}.", file=sys.stderr)
+        return 0
+
+    if protected_hits:
+        print(
+            "\n========================================\n"
+            f"[WARNING] Protected core file(s) modified: {', '.join(protected_hits)}\n"
+            "Review these diffs carefully before proceeding.\n"
+            "========================================",
+            file=sys.stderr,
+        )
+    print(f"\n{mg.checklist}", file=sys.stderr)
+    if args.tty == 1:
+        return 42
+    if can_agent_ack:
+        print(
+            f"Error: non-interactive terminal; aborting update to {refs_label}.\n"
+            "For agent self-check, review the diff against every item above (and report results), then retry with:\n"
+            f"  {mg.ack_env_var}={short_hash}",
+            file=sys.stderr,
+        )
+    elif mg.protected_files_require_tty and protected_hits:
+        print(
+            f"Error: protected file(s) modified ({', '.join(protected_hits)}); "
+            f"interactive terminal confirmation is required for {refs_label}.",
+            file=sys.stderr,
+        )
+    else:
+        print(f"Error: non-interactive ack is disabled; interactive confirmation is required for {refs_label}.", file=sys.stderr)
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -259,11 +355,17 @@ def build_parser() -> argparse.ArgumentParser:
         prog="repo-guard",
         description="Zero-dependency anti-entropy guardrails for docs, disk, Python AST, custom checks, and branch hooks.",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+        metavar="{init,install-hook,baseline,check,prune}",
+    )
 
     p_init = sub.add_parser("init", help="Bootstrap repo_guard.toml, core docs, baseline, and hook")
     p_init.add_argument("path", nargs="?", default=".", help="Target repository directory")
     p_init.add_argument("--preset", choices=VALID_PRESETS, default="strict")
+    p_init.add_argument("--lang", choices=VALID_LANGS, default="en")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing starter files")
     p_init.add_argument("--hooks-path", choices=("local", "githooks"), default="local")
     p_init.add_argument("--no-hook", action="store_true", help="Do not install reference-transaction hook")
@@ -300,29 +402,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--strict", action="store_true", help="Verify disk gate passes after pruning")
     p_prune.set_defaults(func=_cmd_prune)
 
-    p_hc = sub.add_parser("_hook-config", help=argparse.SUPPRESS)
-    p_hc.add_argument("path", nargs="?", default=".")
-    p_hc.add_argument("--root", default=None)
-    p_hc.add_argument("--config", type=Path, default=None)
-    p_hc.add_argument(
-        "--field",
-        choices=(
-            "enabled",
-            "protected-files",
-            "require-checklist",
-            "allow-agent-ack",
-            "protected-files-require-tty",
-            "ack-env-var",
-            "checklist",
-        ),
-        required=True,
-    )
-    p_hc.set_defaults(func=_cmd_hook_config)
-
+    p_he = sub.add_parser("_hook-evaluate")
+    p_he.add_argument("--root", required=True)
+    p_he.add_argument("--config", type=Path, default=None)
+    p_he.add_argument("--tty", type=int, choices=(0, 1), default=0)
+    p_he.set_defaults(func=_cmd_hook_evaluate)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (ValueError, RuntimeError, FileNotFoundError, tomllib.TOMLDecodeError, json.JSONDecodeError) as exc:
+        print(f"repo-guard: error: {exc}", file=sys.stderr)
+        return 2

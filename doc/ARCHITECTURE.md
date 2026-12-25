@@ -1,22 +1,22 @@
-# 架构
+# Architecture
 
-`repo-guard` 是零运行时依赖的防熵增工具包（仅依赖 Python 3.11+ 标准库）。模块依赖只从高层指向低层。
+`repo-guard` is a zero-runtime-dependency anti-entropy toolkit (Python 3.11+ standard library only). Module dependencies flow strictly top-down.
 
-| 模块 | 直接依赖 | 职责 |
+| Module | Direct Deps | Responsibility |
 |---|---|---|
-| `config` | 无仓内依赖 | 配置模型、共享分段 glob 匹配、`repo_guard.toml` 加载与默认检查清单 |
-| `baseline` | 无仓内依赖 | 多重集存量基线棘轮：冻结历史告警并仅阻断新增回归 |
-| `doc_gate` | `config` | Markdown 白名单、`.gitignore` 豁免、路径忽略、行数上限、链接/锚点与本机路径检测 |
-| `code_gate` | `config` | Python AST 检查（DAG、循环、禁用词、重复函数、CC、可选文件行数、死代码） |
-| `disk_gate` | `config` | 构建目录白名单、目录预算、`__pycache__`、临时目录、Git 垃圾对象与大文件豁免/清理 |
-| `custom_gate` | `config` | 运行 `[[custom_checks]]` 自定义命令门禁（如 `ruff`/`eslint`/`tsc`） |
-| `templates` | `config` | 按 `--preset strict\|ratchet\|minimal` 生成配置与核心文档 |
-| `hook` | `config` | 渲染与安装 POSIX `/bin/sh` `reference-transaction` 钩子（自动探测 `~/.local/bin`） |
-| `cli` | 全部模块 | 暴露 `init`、`install-hook`、`baseline`、`check`、`prune` 与 `_hook-config` |
+| `config` | none | Config model, strict TOML validation, segment globber, Python 3.11+ safe FS helpers, default checklists |
+| `baseline` | none | Multiset baseline ratchet: freeze existing debt and block only new regressions |
+| `doc_gate` | `config` | Markdown whitelist, `.gitignore` skip, path ignores, line limits, links/anchors, local-path detection |
+| `code_gate` | `config` | Python AST checks (syntax, DAG, cycles, tokens, duplicates, CC, file lines, dead code) |
+| `disk_gate` | `config` | Build whitelist, dir budgets, `__pycache__`, ephemeral roots, Git temp objects, large-file ignores, safe prune |
+| `custom_gate` | `config` | Execute `[[custom_checks]]` external commands with cwd containment and timeouts |
+| `templates` | `config` | Render starter docs and configs for `--preset strict\|ratchet\|minimal` and `--lang en\|zh` |
+| `hook` | `config` | Render and install POSIX `/bin/sh` `reference-transaction` hooks (single Python call per update) |
+| `cli` | all modules | Expose `init`, `install-hook`, `baseline`, `check`, `prune`, and internal `_hook-evaluate` |
 
-## 受保护分支事务闸门流程
+## Protected-Branch Transaction Flow
 
-1. Git 在 `prepared` 阶段调用 `reference-transaction`；仅拦截受保护分支（默认 `main`）的实质性更新。
-2. 读取 `main_gate.enabled`（`false` 直接放行），再执行 `repo-guard check --strict` 硬阻断（支持基线棘轮与 `warn`/`off` 分级）。
-3. 核对 `protected_files` 与 `require_checklist`；触及核心文件时打印 `[重要提醒]`。
-4. 按 `allow_agent_ack`、`protected_files_require_tty` 与 `ack_env_var` 选择交互 `/dev/tty` `[y/N]` 或非交互树哈希自检放行。
+1. Git invokes `reference-transaction` during `prepared`; the shell pre-filter exits `0` immediately when no configured branch changes substantively.
+2. For one or more matched branch updates, the hook invokes `repo-guard _hook-evaluate` once (clearing `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`).
+3. `_hook-evaluate` runs configured gates with baseline ratcheting, checks `protected_files`, and verifies `allow_agent_ack` / `protected_files_require_tty` / `ack_env_var`.
+4. Exit `0` approves, exit `42` triggers `/dev/tty` `[y/N]` confirmation in the shell, and any other exit fails closed and aborts the transaction atomically.

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 
+from repo_guard.config import DEFAULT_CHECKLIST_ZH
+
 
 VALID_PRESETS = ("strict", "ratchet", "minimal")
+VALID_LANGS = ("en", "zh")
 
 
-def render_agents_md() -> str:
-    return """# 项目协作规则
+def render_agents_md(lang: str = "en") -> str:
+    if lang == "zh":
+        return """# 项目协作规则
 
 先明确验收标准，只改目标所需范围。按根因修复，不为单例打补丁，不引入无关抽象或依赖。
 
@@ -27,10 +31,29 @@ def render_agents_md() -> str:
 - 交付前执行 `repo-guard check --strict`。
 - 源码、样例配置与文档不得写入本机用户名、绝对盘符路径或密钥。
 """
+    return """# Repository Rules
+
+Define acceptance criteria first and keep every diff strictly minimal. Fix root causes instead of patching single cases.
+
+## Core Principles
+
+1. **Goal & Scope First**: Clarify expected behavior and edge cases; avoid drive-by refactors or unrelated edits.
+2. **Restrained Abstraction, Zero Bloat**: Do not add speculative configs, hooks, layers, or extra dependencies.
+3. **Root-Cause Fixes, No Special Cases**: Fix underlying rules and logic; never hardcode single-case branches.
+
+## Docs & Workspace Hygiene
+
+- `AGENTS.md` and [Architecture](doc/ARCHITECTURE.md) are human-owned; do not rewrite principles or boundaries without approval.
+- Update other docs in place to reflect current state only; never add Markdown files outside the `repo_guard.toml` whitelist.
+- Perform feature and refactor work in an isolated sibling `git worktree` (`../wt-<task>`) and remove it right after merging to `main`.
+- Run `repo-guard check --strict` before finalizing changes.
+- Never commit local usernames, absolute drive/home paths, or secrets.
+"""
 
 
-def render_architecture_md() -> str:
-    return """# 架构
+def render_architecture_md(lang: str = "en") -> str:
+    if lang == "zh":
+        return """# 架构
 
 本文件由人主导分层边界与主数据流，建议保持简洁表格与短步骤（不超过 60 行）。
 
@@ -42,46 +65,41 @@ def render_architecture_md() -> str:
 
 1. 待按项目实际情况填写主链路。
 """
+    return """# Architecture
+
+Human-owned layer boundaries and primary data flow. Keep this file concise (<= 60 lines).
+
+| Layer | Module / Dir | Direct Deps | Responsibility |
+|---|---|---|---|
+| L0 | `core` | none | Fill in repository specifics |
+
+## Call & Data Flow
+
+1. Fill in the primary execution path.
+"""
 
 
 def _toml_list(items: list[str] | tuple[str, ...]) -> str:
     return "[" + ", ".join(json.dumps(item, ensure_ascii=False) for item in items) + "]"
 
 
-def render_config_toml(
-    *,
-    has_python_src: bool,
-    flat_layout: bool = False,
-    preset: str = "strict",
-    detected_protected: tuple[str, ...] | None = None,
-) -> str:
-    if preset not in VALID_PRESETS:
-        raise ValueError(f"Unsupported preset: {preset!r} (expected one of {VALID_PRESETS})")
+def _checklist_toml(lang: str) -> str:
+    if lang != "zh":
+        return ""
+    return f'checklist = """\n{DEFAULT_CHECKLIST_ZH}\n"""\n'
 
-    protected = list(
-        detected_protected
-        if detected_protected is not None
-        else ("AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "repo_guard.toml")
-    )
-    baseline_block = ""
-    if preset == "ratchet":
-        baseline_block = '\n[baseline]\nfile = ".repo_guard_baseline.json"\n'
 
-    if preset == "minimal":
-        return f"""[docs]
+def _minimal_config_toml(protected: list[str], checklist_block: str) -> str:
+    return f"""[docs]
 mode = "strict"
-allowed_md = [
-    "AGENTS.md",
-    "README.md",
-    "doc/*.md",
-]
+allowed_md = ["AGENTS.md", "README.md", "doc/*.md"]
 check_links = true
 check_local_paths = true
 ignore_gitignored = true
 
 [docs.line_limits]
 "AGENTS.md" = 55
-"README.md" = 80
+"README.md" = 120
 "doc/ARCHITECTURE.md" = 60
 
 [code]
@@ -106,21 +124,43 @@ require_checklist = true
 allow_agent_ack = true
 protected_files_require_tty = false
 ack_env_var = "MAIN_CHECKLIST_ACK"
-"""
+{checklist_block}"""
 
+
+def _source_layout_block(*, has_python_src: bool, flat_layout: bool) -> tuple[str, str]:
     if has_python_src and flat_layout:
-        source_roots = '["."]'
-        skip_block = (
+        return (
+            '["."]',
             '\nskip_dirs = ["__pycache__", ".git", ".venv", ".build", '
-            '"node_modules", "dist", "build", "tests", "scripts", "data", "frontend"]'
+            '"node_modules", "dist", "build", "tests", "scripts", "data", "frontend"]',
         )
-    elif has_python_src:
-        source_roots = '["src"]'
-        skip_block = ""
-    else:
-        source_roots = "[]"
-        skip_block = ""
+    return ('["src"]' if has_python_src else "[]", "")
 
+
+def render_config_toml(
+    *,
+    has_python_src: bool,
+    flat_layout: bool = False,
+    preset: str = "strict",
+    lang: str = "en",
+    detected_protected: tuple[str, ...] | None = None,
+) -> str:
+    if preset not in VALID_PRESETS:
+        raise ValueError(f"Unsupported preset: {preset!r} (expected one of {VALID_PRESETS})")
+    if lang not in VALID_LANGS:
+        raise ValueError(f"Unsupported lang: {lang!r} (expected one of {VALID_LANGS})")
+
+    protected = list(
+        detected_protected
+        if detected_protected is not None
+        else ("AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "repo_guard.toml")
+    )
+    checklist_block = _checklist_toml(lang)
+    if preset == "minimal":
+        return _minimal_config_toml(protected, checklist_block)
+
+    baseline_block = '\n[baseline]\nfile = ".repo_guard_baseline.json"\n' if preset == "ratchet" else ""
+    source_roots, skip_block = _source_layout_block(has_python_src=has_python_src, flat_layout=flat_layout)
     code_mode = "strict" if has_python_src else "off"
     return f"""[docs]
 mode = "strict"
@@ -139,7 +179,7 @@ ignore_files = []
 
 [docs.line_limits]
 "AGENTS.md" = 55
-"README.md" = 80
+"README.md" = 120
 "doc/ARCHITECTURE.md" = 60
 
 [code]
@@ -177,4 +217,4 @@ require_checklist = true
 allow_agent_ack = true
 protected_files_require_tty = false
 ack_env_var = "MAIN_CHECKLIST_ACK"
-"""
+{checklist_block}"""

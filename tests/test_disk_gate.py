@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+import sys
 
 from repo_guard.config import DiskConfig
 from repo_guard.disk_gate import check_disk, prune_ephemeral
@@ -69,3 +70,33 @@ def test_disk_warn_mode_and_ignore_large_files(tmp_path: Path) -> None:
     assert res["warnings"] == 1
     assert res["blocking_warnings"] == 0
     assert res["checks"][0]["target"] == "new.bin"
+
+
+def test_prune_guards_root_escape_venv_and_junctions(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("do not delete", encoding="utf-8")
+    (repo / ".venv" / "pkg" / "__pycache__").mkdir(parents=True)
+    (repo / "src" / "__pycache__").mkdir(parents=True)
+
+    # build_dir='.' and ephemeral_root_dirs=['..'] must NEVER wipe repo root or parent.
+    # pycache_roots=['.'] must skip .venv!
+    cfg = DiskConfig(build_dir=".", ephemeral_root_dirs=("..",), pycache_roots=(".",))
+    removed = prune_ephemeral(repo, cfg)
+    assert removed == ["src/__pycache__"]
+    assert (repo / ".venv" / "pkg" / "__pycache__").is_dir()
+    assert sentinel.is_file()
+
+    if sys.platform == "win32":
+        build_dir = repo / ".build"
+        build_dir.mkdir()
+        junc = build_dir / "ext_link"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(junc), str(outside)], check=True, capture_output=True)
+        try:
+            prune_ephemeral(repo, DiskConfig())
+            assert sentinel.is_file()
+        finally:
+            subprocess.run(["cmd", "/c", "rmdir", str(junc)], check=True, capture_output=True)

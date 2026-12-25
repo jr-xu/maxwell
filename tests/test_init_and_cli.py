@@ -29,12 +29,52 @@ def test_init_python_repo_and_idempotency(tmp_path: Path, capsys) -> None:
     assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == "# Custom\n"
 
     assert main(["init", str(tmp_path), "--force", "--no-hook"]) == 0
-    assert "项目协作规则" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Repository Rules" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
 
     capsys.readouterr()
     assert main(["check", str(tmp_path), "--strict", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["warnings"] == 0
+
+
+def test_init_lang_zh_and_cli_error_exit_codes(tmp_path: Path, capsys) -> None:
+    import pytest
+
+    zh_repo = tmp_path / "zh"
+    zh_repo.mkdir()
+    _init_git(zh_repo)
+    assert main(["init", str(zh_repo), "--lang", "zh", "--no-hook"]) == 0
+    assert "项目协作规则" in (zh_repo / "AGENTS.md").read_text(encoding="utf-8")
+    assert "合入受保护分支前代码原则检查清单" in (zh_repo / "repo_guard.toml").read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_ver:
+        main(["--version"])
+    assert exc_ver.value.code == 0
+
+    with pytest.raises(SystemExit) as exc_help:
+        main(["--help"])
+    assert exc_help.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "_hook-evaluate" not in help_out
+
+    # Invalid TOML -> clean exit 2 (no traceback)
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "repo_guard.toml").write_text("[oops\n", encoding="utf-8")
+    assert main(["check", str(bad)]) == 2
+    assert "repo-guard: error:" in capsys.readouterr().err
+
+    # Unknown --only -> exit 2
+    assert main(["check", str(zh_repo), "--only", "bogus"]) == 2
+    assert "repo-guard: error:" in capsys.readouterr().err
+
+    # Explicit missing --baseline -> exit 2
+    assert main(["check", str(zh_repo), "--baseline", "missing.json"]) == 2
+    assert "repo-guard: error:" in capsys.readouterr().err
+
+    # install-hook outside git repo -> exit 2
+    assert main(["install-hook", str(bad)]) == 2
+    assert "repo-guard: error:" in capsys.readouterr().err
 
 
 def test_init_non_python_repo_and_githooks_mode(tmp_path: Path, capsys) -> None:

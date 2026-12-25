@@ -81,12 +81,13 @@ def test_line_limits_links_and_anchors(tmp_path: Path) -> None:
 def test_local_path_detection(tmp_path: Path) -> None:
     drive = "Z" + ":"
     users = "/" + "Users" + "/"
-    _put(tmp_path, "README.md", f"`{drive}\\work`\n[web](https://example.org{users}a)\n")
+    home = "/" + "home" + "/"
+    _put(tmp_path, "README.md", f"`{drive}\\work`\n{home}alice/proj\n[web](https://example.org{users}a)\n")
     _put(tmp_path, "cfg.toml", f'path = "{drive}/secret"\n')
     cfg = DocsConfig(path_scan_extra=("cfg.toml",), line_limits={})
     res = check_docs(tmp_path, cfg)
     warns = [(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"]
-    assert warns == [("local_path", "README.md"), ("local_path", "cfg.toml")]
+    assert warns == [("local_path", "README.md"), ("local_path", "README.md"), ("local_path", "cfg.toml")]
 
 
 def test_skips_gitignored_markdown_files(tmp_path: Path) -> None:

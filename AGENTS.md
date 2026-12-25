@@ -1,18 +1,18 @@
-# 项目协作规则
+# Repository Rules
 
-先明确验收标准，只改目标所需范围。按根因修复，不为单例打补丁，不引入无关抽象或依赖。
+Define acceptance criteria first and keep every diff strictly minimal. Fix root causes instead of patching single cases.
 
-## 核心原则
+## Core Principles
 
-1. **目标与边界先行**：明确预期行为与边界条件，Diff 收敛至最小，严禁顺手重构或夹带无关变更。
-2. **克制抽象，拒绝冗余**：不为假设的未来需求提前预留配置或接口，不新增非必要的类、中间层或外部依赖。
-3. **根因修复，拒绝特判补丁**：从底层逻辑与业务规则入手，严禁针对特定输入或单个用例硬编码特判。
+1. **Goal & Scope First**: Clarify expected behavior and edge cases; avoid drive-by refactors or unrelated edits.
+2. **Restrained Abstraction, Zero Bloat**: Do not add speculative configs, hooks, layers, or extra dependencies.
+3. **Root-Cause Fixes, No Special Cases**: Fix underlying rules and logic; never hardcode single-case branches.
 
-## 文档与工作区纪律
+## Engineering & Doc Boundaries
 
-- `AGENTS.md` 与 [架构](doc/ARCHITECTURE.md) 由人主导核心原则与分层边界，未经授权不得改写。
-- 其余规范与入口页随代码原地覆盖现状，禁止流水账，禁止在 `repo_guard.toml` 白名单外新建 `.md`。
-- 运行时保持零第三方依赖（仅使用 Python 3.11+ 标准库）。
-- 开发与重构任务在独立 `git worktree`（主仓同级目录，如 `../wt-<task>`）中完成；合入 `main` 后立即 `git worktree remove` 并清理分支。
-- 交付前通过 `repo-guard check --strict` 与 `pytest`。
-- 源码、样例配置与文档不得写入本机用户名、绝对盘符路径或密钥。
+- `AGENTS.md` and [Architecture](doc/ARCHITECTURE.md) are human-owned; do not rewrite principles or layer boundaries without approval.
+- Keep zero runtime dependencies (Python 3.11+ standard library only).
+- Do not add Markdown files outside `repo_guard.toml`'s `allowed_md` whitelist.
+- Perform development in an isolated sibling `git worktree` (`../wt-<task>`) and remove it right after merging to `main`.
+- Before committing, pass `python -B -m pytest -q -o cache_dir=.build/pytest-cache` and `repo-guard check --strict`.
+- Never commit local usernames, absolute drive/home paths, or secrets.

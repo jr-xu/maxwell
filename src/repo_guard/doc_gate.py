@@ -10,10 +10,10 @@ import re
 import subprocess
 from urllib.parse import unquote
 
-from repo_guard.config import DocsConfig, match_glob_path
+from repo_guard.config import DocsConfig, is_junction_path, match_glob_path
 
 
-_LOCAL_PATH_RE = re.compile(r"(?<![a-z0-9_])[a-z]:[\\/]|[\\/]Users[\\/]", re.I | re.ASCII)
+_LOCAL_PATH_RE = re.compile(r"(?<![a-z0-9_])[a-z]:[\\/]|[\\/](?:Users|home)[\\/]", re.I | re.ASCII)
 _REGEX_EXAMPLE_RE = re.compile(
     r"""(?:\bre\.compile\(\s*r?|(?:正则(?:表达式)?|\bregex)\s*[：:]?\s*)(['"`]).*?\1""",
     re.I,
@@ -50,7 +50,7 @@ def _is_allowed_path(root: Path, path: Path, skip_fold: set[str]) -> bool:
     cursor = root
     for part in parts:
         cursor = cursor / part
-        if cursor.is_symlink() or cursor.is_junction():
+        if cursor.is_symlink() or is_junction_path(cursor):
             return False
     return True
 
@@ -62,7 +62,7 @@ def _iter_files(directory: Path, skip_fold: set[str]):
             if lowered in skip_fold or lowered.endswith(".egg-info") or entry.is_symlink():
                 continue
             if entry.is_dir(follow_symlinks=False):
-                if not os.path.isjunction(entry.path):
+                if not is_junction_path(entry.path):
                     yield from _iter_files(Path(entry.path), skip_fold)
             elif entry.is_file(follow_symlinks=False):
                 yield Path(entry.path)
@@ -127,12 +127,15 @@ def _check_links(root: Path, source: Path, lines: list[str], skip_fold: set[str]
 def _gitignored_paths(root: Path, rel_paths: list[str]) -> set[str]:
     if not rel_paths or not (root / ".git").exists():
         return set()
-    completed = subprocess.run(
-        ["git", "-C", str(root), "check-ignore", "--stdin", "-z"],
-        input="\0".join(rel_paths).encode("utf-8"),
-        capture_output=True,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "--stdin", "-z"],
+            input="\0".join(rel_paths).encode("utf-8"),
+            capture_output=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return set()
     if completed.returncode not in (0, 1):
         return set()
     return {
@@ -144,34 +147,12 @@ def _gitignored_paths(root: Path, rel_paths: list[str]) -> set[str]:
 
 def _check_local_paths(lines: list[str]):
     for number, line in enumerate(lines, 1):
-        without_urls = _URL_RE.sub("", line)
-        cleaned = _REGEX_EXAMPLE_RE.sub("", without_urls)
+        cleaned = _REGEX_EXAMPLE_RE.sub("", _URL_RE.sub("", line))
         if _LOCAL_PATH_RE.search(cleaned):
             yield f"line {number}: contains local machine path"
 
 
-def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
-    """Run read-only documentation checks under ``root``."""
-    resolved = Path(root).resolve()
-    effective_mode = "off" if not config.enabled else config.mode
-    if effective_mode == "off":
-        return {
-            "gate": "doc",
-            "mode": "off",
-            "skipped": True,
-            "reason": "disabled by config",
-            "warnings": 0,
-            "blocking_warnings": 0,
-            "baselined_warnings": 0,
-            "info": 0,
-            "checks": [],
-            "metrics": {"markdown_files": 0},
-        }
-
-    is_blocking = effective_mode == "strict"
-    skip_fold = {name.casefold() for name in config.skip_dirs}
-    checks: list[dict[str, object]] = []
-
+def _make_reporter(checks: list[dict[str, object]], is_blocking: bool):
     def report(rule: str, level: str, target: str, message: str, fingerprint: str) -> None:
         checks.append({
             "gate": "doc",
@@ -182,36 +163,33 @@ def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
             "fingerprint": fingerprint,
             "message": message,
         })
+    return report
 
-    @cache
-    def read_lines(path: Path) -> list[str]:
-        return path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
 
-    @cache
-    def get_anchors(path: Path) -> set[str]:
-        return _extract_anchors(read_lines(path))
-
-    discovered_md: list[tuple[Path, Path]] = []
-    for path in sorted(_iter_files(resolved, skip_fold)):
-        if not path.name.lower().endswith(".md"):
-            continue
-        discovered_md.append((path, path.relative_to(resolved)))
-
+def _discover_markdown_files(
+    resolved: Path,
+    config: DocsConfig,
+    skip_fold: set[str],
+    report,
+) -> tuple[int, list[Path]]:
+    discovered = [
+        (path, path.relative_to(resolved).as_posix())
+        for path in sorted(_iter_files(resolved, skip_fold))
+        if path.name.lower().endswith(".md")
+    ]
     ignored_md = (
-        _gitignored_paths(resolved, [rel.as_posix() for _, rel in discovered_md])
+        _gitignored_paths(resolved, [rel for _, rel in discovered])
         if config.ignore_gitignored
         else set()
     )
-
-    allowed_md_files: list[Path] = []
+    allowed_files: list[Path] = []
     md_count = 0
-    for path, rel in discovered_md:
-        rel_posix = rel.as_posix()
+    for path, rel_posix in discovered:
         if rel_posix in ignored_md or _is_ignored(rel_posix, config.ignore_files):
             continue
         md_count += 1
         if any(match_glob_path(rel_posix, pat) for pat in config.allowed_md):
-            allowed_md_files.append(path)
+            allowed_files.append(path)
         else:
             report(
                 "unexpected_md",
@@ -220,7 +198,16 @@ def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
                 "Markdown file is outside allowed_md whitelist",
                 f"doc|unexpected_md|{rel_posix}",
             )
+    return md_count, allowed_files
 
+
+def _check_line_limits(
+    resolved: Path,
+    config: DocsConfig,
+    skip_fold: set[str],
+    read_lines,
+    report,
+) -> None:
     for rel_str, limit in sorted(config.line_limits.items()):
         if _is_ignored(rel_str, config.ignore_files):
             continue
@@ -238,7 +225,17 @@ def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
                 f"doc|entry_lines|{rel_str}",
             )
 
-    for path in allowed_md_files:
+
+def _check_content(
+    resolved: Path,
+    config: DocsConfig,
+    allowed_files: list[Path],
+    skip_fold: set[str],
+    read_lines,
+    get_anchors,
+    report,
+) -> None:
+    for path in allowed_files:
         rel_str = path.relative_to(resolved).as_posix()
         lines = read_lines(path)
         if config.check_links:
@@ -247,28 +244,61 @@ def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
         if config.check_local_paths:
             for message in _check_local_paths(lines):
                 report("local_path", "warning", rel_str, message, f"doc|local_path|{rel_str}")
+    if not config.check_local_paths:
+        return
+    for rel_str in config.path_scan_extra:
+        if _is_ignored(rel_str, config.ignore_files):
+            continue
+        path = resolved / rel_str
+        if not _is_allowed_path(resolved, path, skip_fold) or not path.is_file():
+            continue
+        for message in _check_local_paths(read_lines(path)):
+            report("local_path", "warning", rel_str, message, f"doc|local_path|{rel_str}")
 
-    if config.check_local_paths:
-        for rel_str in config.path_scan_extra:
-            if _is_ignored(rel_str, config.ignore_files):
-                continue
-            path = resolved / rel_str
-            if not _is_allowed_path(resolved, path, skip_fold) or not path.is_file():
-                continue
-            for message in _check_local_paths(read_lines(path)):
-                report("local_path", "warning", rel_str, message, f"doc|local_path|{rel_str}")
+
+def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
+    """Run read-only documentation checks under ``root``."""
+    resolved = Path(root).resolve()
+    if config.mode == "off":
+        return {
+            "gate": "doc",
+            "mode": "off",
+            "skipped": True,
+            "reason": "disabled by config",
+            "warnings": 0,
+            "blocking_warnings": 0,
+            "baselined_warnings": 0,
+            "info": 0,
+            "checks": [],
+            "metrics": {"markdown_files": 0},
+        }
+
+    skip_fold = {name.casefold() for name in config.skip_dirs}
+    checks: list[dict[str, object]] = []
+    report = _make_reporter(checks, config.mode == "strict")
+
+    @cache
+    def read_lines(path: Path) -> list[str]:
+        return path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+
+    @cache
+    def get_anchors(path: Path) -> set[str]:
+        return _extract_anchors(read_lines(path))
+
+    md_count, allowed_files = _discover_markdown_files(resolved, config, skip_fold, report)
+    _check_line_limits(resolved, config, skip_fold, read_lines, report)
+    _check_content(resolved, config, allowed_files, skip_fold, read_lines, get_anchors, report)
 
     warnings = sum(1 for item in checks if item["level"] == "warning")
     blocking = sum(1 for item in checks if item["level"] == "warning" and item["blocking"])
-    info_count = len(checks) - warnings
     return {
         "gate": "doc",
-        "mode": effective_mode,
+        "mode": config.mode,
         "skipped": False,
         "warnings": warnings,
         "blocking_warnings": blocking,
         "baselined_warnings": 0,
-        "info": info_count,
+        "info": len(checks) - warnings,
         "checks": checks,
-        "metrics": {"markdown_files": md_count, "allowed_files": len(allowed_md_files)},
+        "metrics": {"markdown_files": md_count, "allowed_files": len(allowed_files)},
     }

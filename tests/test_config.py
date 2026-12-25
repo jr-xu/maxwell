@@ -129,3 +129,23 @@ ack_env_var = "MY_ACK"
     (tmp_path / "repo_guard.toml").write_text('[main_gate]\nack_env_var = "BAD-VAR"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="ack_env_var"):
         load_config(tmp_path)
+
+
+def test_load_config_strict_validation(tmp_path: Path) -> None:
+    cases = [
+        ('[unknown_section]\na = 1\n', "Unknown config key"),
+        ('[code]\nmax_complexity = 10\n', "Unknown config key"),
+        ('[main_gate]\nbranches = ["main); echo pwned"]\n', "Invalid branch name"),
+        ('[main_gate]\nbranches = ["main*"]\n', "Invalid branch name"),
+        ('[main_gate]\nbranches = ["feat..bad"]\n', "Invalid branch name"),
+        ('[docs.line_limits]\n"README.md" = true\n', "positive int"),
+        ('[disk.dir_budgets]\nresults = true\n', "positive number"),
+        ('[code]\nmax_cc = 0\n', "max_cc"),
+        ('[code]\nrules = ["nonexistent"]\n', "Unknown rule"),
+        ('[code.rule_ignores]\nbogus = ["a/**"]\n', "Unknown rule"),
+        ('[disk]\nbuild_limit_mb = -5\n', "build_limit_mb"),
+    ]
+    for toml_text, pattern in cases:
+        (tmp_path / "repo_guard.toml").write_text(toml_text, encoding="utf-8")
+        with pytest.raises(ValueError, match=pattern):
+            load_config(tmp_path)

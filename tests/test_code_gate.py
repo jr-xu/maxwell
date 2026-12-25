@@ -131,3 +131,17 @@ def test_warn_rules_ignores_and_max_file_lines(tmp_path: Path) -> None:
     }
     assert res["warnings"] == 2
     assert res["blocking_warnings"] == 1
+
+
+def test_syntax_error_and_duplicate_rule_ignores(tmp_path: Path) -> None:
+    _write(tmp_path, "src/broken.py", "def oops(:\n    pass\n")
+    _write(tmp_path, "src/a.py", "def _dup(): pass\nUSE = _dup\n")
+    _write(tmp_path, "src/legacy/b.py", "def _dup(): pass\nUSE = _dup\n")
+    cfg = CodeConfig(
+        duplicate_helpers=("_dup",),
+        rule_ignores={"duplicates": ("src/legacy/**",)},
+    )
+    res = check_code(tmp_path, cfg)
+    assert res["metrics"]["duplicate_helpers"] == {}
+    assert [(c["rule"], c["target"]) for c in res["checks"]] == [("syntax_error", "src/broken.py:1")]
+    assert res["blocking_warnings"] == 1

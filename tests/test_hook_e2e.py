@@ -26,33 +26,34 @@ def _find_sh() -> str | None:
     return shutil.which("sh")
 
 
-def _run_git(cwd: Path, *args: str, extra_env: dict[str, str] | None = None):
+def _run_git(cwd: Path, *args: str, extra_env: dict[str, str] | None = None, input_text: str | None = None):
     env = {k: v for k, v in os.environ.items() if k != "MAIN_CHECKLIST_ACK"}
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["REPO_GUARD_BIN"] = ""
-    # Prefer invoking current test interpreter via virtual env lookup or explicit script wrapper
     if extra_env:
         env.update(extra_env)
-    return subprocess.run(
+    res = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        input=input_text.encode("utf-8") if input_text is not None else None,
         capture_output=True,
-        encoding="utf-8",
-        errors="replace",
         env=env,
         check=False,
+    )
+    return subprocess.CompletedProcess(
+        res.args,
+        res.returncode,
+        res.stdout.decode("utf-8", errors="replace"),
+        res.stderr.decode("utf-8", errors="replace"),
     )
 
 
 def _make_runner_shim(tmp_path: Path) -> Path:
-    shim = tmp_path / ("repo-guard.cmd" if sys.platform == "win32" else "repo-guard")
-    if sys.platform == "win32":
-        shim_sh = tmp_path / "repo-guard-bin"
-        py_posix = Path(sys.executable).resolve().as_posix()
-        shim_sh.write_text(f'#!/bin/sh\nexec "{py_posix}" -B -m repo_guard "$@"\n', encoding="utf-8", newline="\n")
-        return shim_sh
-    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B -m repo_guard "$@"\n', encoding="utf-8", newline="\n")
-    os.chmod(shim, 0o755)
+    shim = tmp_path / "repo-guard-bin"
+    py_posix = Path(sys.executable).resolve().as_posix()
+    shim.write_text(f'#!/bin/sh\nexec "{py_posix}" -B -m repo_guard "$@"\n', encoding="utf-8", newline="\n")
+    if sys.platform != "win32":
+        os.chmod(shim, 0o755)
     return shim
 
 
@@ -98,7 +99,6 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
     base_env = {"REPO_GUARD_BIN": str(shim)}
     oid0 = _run_git(repo, "rev-parse", "refs/heads/main").stdout.strip()
 
-    # Safe housekeeping & non-main commit
     for args in (("pack-refs", "--all"), ("gc",), ("reset", "--hard", "HEAD")):
         rs = _run_git(repo, *args, extra_env=base_env)
         assert rs.returncode == 0, rs.stderr
@@ -115,7 +115,7 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
     r_block = _run_git(repo, "commit", "-m", "stray", extra_env={**base_env, "MAIN_CHECKLIST_ACK": idx_tree})
     combined_block = r_block.stdout + "\n" + r_block.stderr
     assert r_block.returncode != 0
-    assert "repo-guard 机械门禁失败" in combined_block
+    assert "repo-guard gate failed" in combined_block
     assert "unexpected_md" in combined_block
     assert _run_git(repo, "rev-parse", "refs/heads/main").stdout.strip() == oid0
     _run_git(repo, "rm", "-f", "PLAN.md")
@@ -126,18 +126,17 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
     r_first = _run_git(repo, "commit", "-m", "update agents", extra_env=base_env)
     comb_first = r_first.stdout + "\n" + r_first.stderr
     assert r_first.returncode != 0
-    assert "[重要提醒]" in comb_first and "AGENTS.md" in comb_first
+    assert "[WARNING] Protected core file(s) modified: AGENTS.md" in comb_first
     match = _ACK_RE.search(comb_first)
     assert match is not None
     tree1 = match.group(1)
 
     r_ok = _run_git(repo, "commit", "-m", "update agents", extra_env={**base_env, "MAIN_CHECKLIST_ACK": tree1})
     assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
-    assert "[重要提醒]" in (r_ok.stdout + r_ok.stderr)
+    assert "[WARNING] Protected core file(s) modified: AGENTS.md" in (r_ok.stdout + r_ok.stderr)
     oid1 = _run_git(repo, "rev-parse", "refs/heads/main").stdout.strip()
     assert oid1 != oid0
 
-    # Stale ack must fail on different content
     (repo / "README.md").write_text("# Demo v2\n", encoding="utf-8", newline="\n")
     _run_git(repo, "add", "README.md")
     r_stale = _run_git(repo, "commit", "-m", "readme", extra_env={**base_env, "MAIN_CHECKLIST_ACK": tree1})
@@ -146,14 +145,12 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
     assert m2 is not None and m2.group(1) != tree1
     assert _run_git(repo, "commit", "-m", "readme", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m2.group(1)}).returncode == 0
 
-    # Linked worktree commit targeting main still works through shared hook
     wt = tmp_path / "wt-test"
     subprocess.run(["git", "-C", str(repo), "worktree", "add", str(wt), "-b", "feat/wt"], check=True, capture_output=True)
     try:
         (wt / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8", newline="\n")
         _run_git(wt, "add", "src/app.py")
         assert _run_git(wt, "commit", "-m", "wt commit", extra_env=base_env).returncode == 0
-        # Merging feat/wt into main triggers hook and succeeds with ack
         r_ff = _run_git(repo, "merge", "--ff-only", "feat/wt", extra_env=base_env)
         assert r_ff.returncode != 0
         m3 = _ACK_RE.search(r_ff.stdout + "\n" + r_ff.stderr)
@@ -165,7 +162,7 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], check=False)
 
 
-def test_hook_works_on_non_python_repo(tmp_path: Path) -> None:
+def test_hook_works_on_non_python_repo_and_multi_branch_and_corrupt_config(tmp_path: Path) -> None:
     repo = tmp_path / "jsrepo"
     _bootstrap_repo(repo, python_repo=False)
     shim = _make_runner_shim(tmp_path)
@@ -177,8 +174,50 @@ def test_hook_works_on_non_python_repo(tmp_path: Path) -> None:
     assert r1.returncode != 0
     m = _ACK_RE.search(r1.stdout + "\n" + r1.stderr)
     assert m is not None
-    r2 = _run_git(repo, "commit", "-m", "bump js", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)})
-    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert _run_git(repo, "commit", "-m", "bump js", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)}).returncode == 0
+
+    # Multi-branch atomic transaction checks ALL configured protected branches
+    (repo / "repo_guard.toml").write_text(
+        '[docs]\nallowed_md = ["AGENTS.md", "README.md", "doc/*.md"]\n'
+        '[code]\nmode = "off"\n'
+        '[main_gate]\nbranches = ["main", "release"]\nprotected_files = ["AGENTS.md"]\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    _run_git(repo, "add", "repo_guard.toml")
+    r_cfg = _run_git(repo, "commit", "-m", "multi-branch", extra_env=base_env)
+    m_cfg = _ACK_RE.search(r_cfg.stdout + "\n" + r_cfg.stderr)
+    assert m_cfg is not None
+    assert _run_git(repo, "commit", "-m", "multi-branch", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m_cfg.group(1)}).returncode == 0
+    assert main(["install-hook", str(repo)]) == 0
+    _run_git(repo, "branch", "release", "HEAD")
+
+    # Create target commit on dev touching AGENTS.md
+    _run_git(repo, "checkout", "dev")
+    (repo / "AGENTS.md").write_text("# Changed on dev\n", encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "AGENTS.md")
+    assert _run_git(repo, "commit", "-m", "dev agents", extra_env=base_env).returncode == 0
+    dev_oid = _run_git(repo, "rev-parse", "dev").stdout.strip()
+    _run_git(repo, "checkout", "main")
+    main_oid_before = _run_git(repo, "rev-parse", "main").stdout.strip()
+    rel_oid_before = _run_git(repo, "rev-parse", "release").stdout.strip()
+
+    tx = f"update refs/heads/main {dev_oid}\nupdate refs/heads/release {dev_oid}\n"
+    r_tx = _run_git(repo, "update-ref", "--stdin", extra_env=base_env, input_text=tx)
+    comb_tx = r_tx.stdout + "\n" + r_tx.stderr
+    assert r_tx.returncode != 0
+    assert "refs/heads/main" in comb_tx and "refs/heads/release" in comb_tx
+    assert "[WARNING] Protected core file(s) modified: AGENTS.md" in comb_tx
+    assert _run_git(repo, "rev-parse", "main").stdout.strip() == main_oid_before
+    assert _run_git(repo, "rev-parse", "release").stdout.strip() == rel_oid_before
+
+    # Corrupt TOML fails closed
+    (repo / "repo_guard.toml").write_text("[broken\n", encoding="utf-8", newline="\n")
+    (repo / "x.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "x.txt")
+    r_corrupt = _run_git(repo, "commit", "-m", "corrupt", extra_env=base_env)
+    assert r_corrupt.returncode != 0
+    assert "repo-guard: error:" in (r_corrupt.stdout + "\n" + r_corrupt.stderr)
 
 
 def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
@@ -196,19 +235,16 @@ def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
             newline="\n",
         )
 
-    # 1. enabled = false -> bypasses hook cleanly
     write_policy("enabled = false")
     (repo / "a.txt").write_text("1\n", encoding="utf-8")
     _run_git(repo, "add", "a.txt")
     assert _run_git(repo, "commit", "-m", "disabled", extra_env=base_env).returncode == 0
 
-    # 2. require_checklist = false -> runs gates but skips checklist prompt
     write_policy("enabled = true\nrequire_checklist = false")
     (repo / "b.txt").write_text("2\n", encoding="utf-8")
     _run_git(repo, "add", "b.txt")
     assert _run_git(repo, "commit", "-m", "no-checklist", extra_env=base_env).returncode == 0
 
-    # 3. custom ack_env_var
     write_policy('enabled = true\nrequire_checklist = true\nallow_agent_ack = true\nack_env_var = "CUSTOM_ACK"')
     (repo / "c.txt").write_text("3\n", encoding="utf-8")
     _run_git(repo, "add", "c.txt")
@@ -219,15 +255,13 @@ def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
     assert m is not None
     assert _run_git(repo, "commit", "-m", "custom-ack", extra_env={**base_env, "CUSTOM_ACK": m.group(1)}).returncode == 0
 
-    # 4. allow_agent_ack = false -> rejects even matching tree hash in non-interactive env
     write_policy("enabled = true\nrequire_checklist = true\nallow_agent_ack = false")
     (repo / "d.txt").write_text("4\n", encoding="utf-8")
     _run_git(repo, "add", "d.txt")
     r4 = _run_git(repo, "commit", "-m", "no-ack", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)})
     assert r4.returncode != 0
-    assert "已禁用非交互确认" in (r4.stdout + "\n" + r4.stderr)
+    assert "non-interactive ack is disabled" in (r4.stdout + "\n" + r4.stderr)
 
-    # 5. protected_files_require_tty = true -> normal file allows ack, protected file requires tty
     write_policy(
         'enabled = true\nrequire_checklist = true\nallow_agent_ack = true\n'
         'protected_files_require_tty = true\nprotected_files = ["AGENTS.md"]'
@@ -237,5 +271,5 @@ def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
     r5 = _run_git(repo, "commit", "-m", "protected-tty", extra_env=base_env)
     comb5 = r5.stdout + "\n" + r5.stderr
     assert r5.returncode != 0
-    assert "须在交互式终端人工确认" in comb5
+    assert "interactive terminal confirmation is required" in comb5
     assert "MAIN_CHECKLIST_ACK=" not in comb5

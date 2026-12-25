@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
@@ -12,6 +13,21 @@ from repo_guard.config import CodeConfig, match_glob_path
 
 VALID_RULES = ("dag", "cycles", "tokens", "duplicates", "complexity", "file_lines", "dead_code")
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+@dataclass
+class _ScanState:
+    package_graph: dict[str, set[str]]
+    module_graph: dict[str, set[str]]
+    duplicate_defs: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    syntax_errors: list[dict[str, object]] = field(default_factory=list)
+    forbidden_hits: list[dict[str, object]] = field(default_factory=list)
+    high_complexity: list[dict[str, object]] = field(default_factory=list)
+    long_functions: list[dict[str, object]] = field(default_factory=list)
+    long_files: list[dict[str, object]] = field(default_factory=list)
+    unused_imports: list[dict[str, object]] = field(default_factory=list)
+    unused_private_functions: list[dict[str, object]] = field(default_factory=list)
+    total_lines: int = 0
 
 
 def _matches_any(rel_path: str, patterns: tuple[str, ...]) -> bool:
@@ -93,15 +109,8 @@ def _cyclomatic_complexity(func_node: ast.FunctionDef | ast.AsyncFunctionDef) ->
     cc = 1
     stack: list[ast.AST] = list(func_node.body)
     branch_nodes = (
-        ast.If,
-        ast.For,
-        ast.AsyncFor,
-        ast.While,
-        ast.ExceptHandler,
-        ast.With,
-        ast.AsyncWith,
-        ast.IfExp,
-        ast.Assert,
+        ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler,
+        ast.With, ast.AsyncWith, ast.IfExp, ast.Assert,
     )
     while stack:
         node = stack.pop()
@@ -130,9 +139,7 @@ def _collect_imports(
     known_packages = {mod.split(".")[0] for mod in all_modules if mod}
 
     def add_target(target: str) -> None:
-        if not target:
-            return
-        top = target.split(".")[0]
+        top = target.split(".")[0] if target else ""
         if top not in known_packages:
             return
         internal_packages.add(top)
@@ -149,27 +156,20 @@ def _collect_imports(
             for alias in node.names:
                 add_target(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            base = (
-                _resolve_relative(current_module, is_pkg, node.level, node.module)
-                if node.level > 0
-                else node.module
-            )
-            if not base:
+            base = _resolve_relative(current_module, is_pkg, node.level, node.module) if node.level > 0 else node.module
+            if not base or base.split(".")[0] not in known_packages:
                 continue
-            top = base.split(".")[0]
-            if top not in known_packages:
-                continue
-            matched_submodules = False
-            all_aliases_are_submodules = bool(node.names)
+            matched = False
+            all_submods = bool(node.names)
             for alias in node.names:
                 sub = f"{base}.{alias.name}" if alias.name != "*" else ""
                 if sub and sub in all_modules:
-                    internal_packages.add(top)
+                    internal_packages.add(base.split(".")[0])
                     internal_modules.add(sub)
-                    matched_submodules = True
+                    matched = True
                 else:
-                    all_aliases_are_submodules = False
-            if not (matched_submodules and all_aliases_are_submodules):
+                    all_submods = False
+            if not (matched and all_submods):
                 add_target(base)
     return internal_modules, internal_packages
 
@@ -181,7 +181,7 @@ def _is_private_name(name: str) -> bool:
 def _collect_all_exports(tree: ast.Module) -> set[str]:
     exports: set[str] = set()
     for stmt in tree.body:
-        target_is_all = (
+        is_all = (
             isinstance(stmt, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets)
         ) or (
@@ -189,7 +189,7 @@ def _collect_all_exports(tree: ast.Module) -> set[str]:
             and isinstance(stmt.target, ast.Name)
             and stmt.target.id == "__all__"
         )
-        if not target_is_all:
+        if not is_all:
             continue
         for node in ast.walk(stmt.value):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -213,19 +213,13 @@ def _collect_annotation_idents(root_node: ast.AST) -> set[str]:
             args = node.args
             for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
                 _collect_string_idents(arg.annotation, idents)
-            if args.vararg is not None:
-                _collect_string_idents(args.vararg.annotation, idents)
-            if args.kwarg is not None:
-                _collect_string_idents(args.kwarg.annotation, idents)
+            _collect_string_idents(args.vararg.annotation if args.vararg else None, idents)
+            _collect_string_idents(args.kwarg.annotation if args.kwarg else None, idents)
         elif isinstance(node, ast.AnnAssign):
             _collect_string_idents(node.annotation, idents)
         elif isinstance(node, ast.Call) and node.args:
             func = node.func
-            is_cast = (
-                (isinstance(func, ast.Name) and func.id == "cast")
-                or (isinstance(func, ast.Attribute) and func.attr == "cast")
-            )
-            if is_cast:
+            if (isinstance(func, ast.Name) and func.id == "cast") or (isinstance(func, ast.Attribute) and func.attr == "cast"):
                 _collect_string_idents(node.args[0], idents)
     return idents
 
@@ -251,9 +245,8 @@ def _collect_repo_external_refs(root: Path, scan_roots: tuple[str, ...], skip_di
             continue
         for path in _iter_py_files(base_dir, skip_dirs):
             resolved = path.resolve()
-            text = path.read_text(encoding="utf-8-sig", errors="replace")
             try:
-                tree = ast.parse(text, filename=str(path))
+                tree = ast.parse(path.read_text(encoding="utf-8-sig", errors="replace"), filename=str(path))
             except SyntaxError:
                 continue
             for node in ast.walk(tree):
@@ -273,29 +266,23 @@ def _is_type_checking_guard(test: ast.expr) -> bool:
     )
 
 
-def _iter_checked_imports(
-    stmts: list[ast.stmt],
-    *,
-    recurse_control_flow: bool,
-) -> list[ast.Import | ast.ImportFrom]:
+def _iter_checked_imports(stmts: list[ast.stmt], *, recurse_control_flow: bool) -> list[ast.Import | ast.ImportFrom]:
     imports: list[ast.Import | ast.ImportFrom] = []
     stack: list[ast.stmt] = list(reversed(stmts))
     while stack:
         stmt = stack.pop()
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             imports.append(stmt)
-        elif isinstance(stmt, ast.If):
-            if recurse_control_flow or _is_type_checking_guard(stmt.test):
+        elif isinstance(stmt, ast.If) and (recurse_control_flow or _is_type_checking_guard(stmt.test)):
+            stack.extend(reversed(stmt.orelse))
+            stack.extend(reversed(stmt.body))
+        elif recurse_control_flow and isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)):
+            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
                 stack.extend(reversed(stmt.orelse))
-                stack.extend(reversed(stmt.body))
-        elif recurse_control_flow:
-            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)):
-                if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
-                    stack.extend(reversed(stmt.orelse))
-                stack.extend(reversed(stmt.body))
-            elif isinstance(stmt, ast.Match):
-                for case in reversed(stmt.cases):
-                    stack.extend(reversed(case.body))
+            stack.extend(reversed(stmt.body))
+        elif recurse_control_flow and isinstance(stmt, ast.Match):
+            for case in reversed(stmt.cases):
+                stack.extend(reversed(case.body))
     return imports
 
 
@@ -306,21 +293,16 @@ def _record_unused_imports(
     out: list[dict[str, object]],
 ) -> None:
     for stmt in import_stmts:
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                if alias.asname == alias.name:
-                    continue
-                bound = alias.asname or alias.name.split(".")[0]
-                if bound not in refs:
-                    out.append({"file": rel_path, "line": stmt.lineno, "name": bound, "target": alias.name})
-        elif stmt.module != "__future__":
-            for alias in stmt.names:
-                if alias.name == "*" or alias.asname == alias.name:
-                    continue
-                bound = alias.asname or alias.name
-                if bound not in refs:
-                    target = f"{stmt.module}.{alias.name}" if stmt.module else alias.name
-                    out.append({"file": rel_path, "line": stmt.lineno, "name": bound, "target": target})
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            continue
+        is_from = isinstance(stmt, ast.ImportFrom)
+        for alias in stmt.names:
+            if alias.asname == alias.name or (is_from and alias.name == "*"):
+                continue
+            bound = alias.asname or (alias.name if is_from else alias.name.split(".")[0])
+            if bound not in refs:
+                target = f"{stmt.module}.{alias.name}" if (is_from and stmt.module) else alias.name
+                out.append({"file": rel_path, "line": stmt.lineno, "name": bound, "target": target})
 
 
 def _scan_dead_code(
@@ -328,20 +310,19 @@ def _scan_dead_code(
     path: Path,
     rel_path: str,
     external_refs: dict[str, set[Path]],
-    unused_imports: list[dict[str, object]],
-    unused_private_functions: list[dict[str, object]],
+    state: _ScanState,
 ) -> None:
     exports = _collect_all_exports(tree)
     mod_refs = _collect_name_loads(tree) | _collect_annotation_idents(tree) | exports
     if path.name != "__init__.py":
         mod_imports = _iter_checked_imports(tree.body, recurse_control_flow=False)
-        _record_unused_imports(mod_imports, mod_refs, rel_path, unused_imports)
+        _record_unused_imports(mod_imports, mod_refs, rel_path, state.unused_imports)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 fn_imports = _iter_checked_imports(node.body, recurse_control_flow=True)
                 if fn_imports:
                     fn_refs = _collect_name_loads(node) | _collect_annotation_idents(node)
-                    _record_unused_imports(fn_imports, fn_refs, rel_path, unused_imports)
+                    _record_unused_imports(fn_imports, fn_refs, rel_path, state.unused_imports)
     resolved = path.resolve()
     for stmt in tree.body:
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -352,7 +333,7 @@ def _scan_dead_code(
             continue
         if any(ref_path != resolved for ref_path in external_refs.get(stmt.name, ())):
             continue
-        unused_private_functions.append({"file": rel_path, "line": stmt.lineno, "function": stmt.name})
+        state.unused_private_functions.append({"file": rel_path, "line": stmt.lineno, "function": stmt.name})
 
 
 def _check_dag(
@@ -371,76 +352,99 @@ def _check_dag(
     return violations
 
 
-def _build_checks(
-    active_rules: set[str],
-    effective_mode: str,
-    warn_rules: set[str],
-    rule_ignores: dict[str, tuple[str, ...]],
-    dag_violations: list[dict[str, str]],
-    package_cycles: list[list[str]],
-    module_cycles: list[list[str]],
-    forbidden_hits: list[dict[str, object]],
-    duplicate_helpers: dict[str, list[str]],
-    high_complexity: list[dict[str, object]],
-    long_files: list[dict[str, object]],
-    unused_imports: list[dict[str, object]],
-    unused_private_functions: list[dict[str, object]],
-    max_cc: int,
-    max_file_lines: int,
-) -> list[dict[str, object]]:
-    checks: list[dict[str, object]] = []
+def _record_func_metrics(tree: ast.Module, rel_path: str, config: CodeConfig, state: _ScanState) -> None:
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        cc = _cyclomatic_complexity(node)
+        if cc > config.max_cc:
+            state.high_complexity.append({"file": rel_path, "function": node.name, "line": node.lineno, "cc": cc})
+        length = (node.end_lineno or node.lineno) - node.lineno + 1
+        if length > config.max_func_lines:
+            state.long_functions.append({"file": rel_path, "function": node.name, "line": node.lineno, "lines": length})
 
-    def add(rule: str, target: str, message: str, fingerprint: str, file_path: str = "") -> None:
-        if file_path and _matches_any(file_path, rule_ignores.get(rule, ())):
-            return
-        checks.append({
-            "gate": "code",
-            "rule": rule,
-            "level": "warning",
-            "blocking": effective_mode == "strict" and rule not in warn_rules,
-            "target": target,
-            "fingerprint": fingerprint,
-            "message": message,
-        })
 
+def _analyze_file(
+    resolved: Path,
+    path: Path,
+    mod: str,
+    all_modules: set[str],
+    config: CodeConfig,
+    token_re: re.Pattern[str] | None,
+    helper_names: set[str],
+    external_refs: dict[str, set[Path]],
+    state: _ScanState,
+) -> None:
+    rel_path = path.relative_to(resolved).as_posix()
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    lines = text.splitlines()
+    state.total_lines += len(lines)
+    if config.max_file_lines > 0 and len(lines) > config.max_file_lines:
+        state.long_files.append({"file": rel_path, "lines": len(lines)})
+    if token_re is not None:
+        for lineno, line in enumerate(lines, 1):
+            for match in token_re.finditer(line):
+                state.forbidden_hits.append({"file": rel_path, "line": lineno, "token": match.group(0)})
+    try:
+        tree = ast.parse(text, filename=rel_path)
+    except SyntaxError as exc:
+        state.syntax_errors.append({"file": rel_path, "line": exc.lineno or 1, "message": exc.msg})
+        return
+    _record_func_metrics(tree, rel_path, config, state)
+    _scan_dead_code(tree, path, rel_path, external_refs, state)
+    src_pkg = mod.split(".")[0] if mod else ""
+    imp_mods, imp_pkgs = _collect_imports(tree, mod, path.name == "__init__.py", all_modules)
+    if src_pkg in state.package_graph:
+        state.package_graph[src_pkg].update(p for p in imp_pkgs if p != src_pkg)
+    if mod in state.module_graph:
+        state.module_graph[mod].update(m for m in imp_mods if m != mod)
+    if helper_names:
+        for name in {
+            stmt.name
+            for stmt in tree.body
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in helper_names
+        }:
+            state.duplicate_defs[name].append(rel_path)
+
+
+def _add_structure_checks(add, active_rules: set[str], dag_violations, pkg_cycles, mod_cycles, dup_helpers) -> None:
     if "dag" in active_rules:
         for item in dag_violations:
             pair = f"{item['source']} -> {item['target']}"
             add("dag", pair, f"Disallowed dependency {pair}", f"code|dag|{item['source']}->{item['target']}")
     if "cycles" in active_rules:
-        for scc in package_cycles:
-            joined = ",".join(scc)
-            add("cycles", "package_scc", f"Package cycle: {' <-> '.join(scc)}", f"code|cycles|package|{joined}")
-        for scc in module_cycles:
-            joined = ",".join(scc)
-            add("cycles", "module_scc", f"Module cycle ({len(scc)}): {', '.join(scc)}", f"code|cycles|module|{joined}")
-    if "tokens" in active_rules:
-        for hit in forbidden_hits:
-            rel = str(hit["file"])
-            tok = str(hit["token"])
-            add("tokens", f"{rel}:{hit['line']}", f"Forbidden token '{tok}'", f"code|tokens|{rel}|{tok}", rel)
+        for scc in pkg_cycles:
+            add("cycles", "package_scc", f"Package cycle: {' <-> '.join(scc)}", f"code|cycles|package|{','.join(scc)}")
+        for scc in mod_cycles:
+            add("cycles", "module_scc", f"Module cycle ({len(scc)}): {', '.join(scc)}", f"code|cycles|module|{','.join(scc)}")
     if "duplicates" in active_rules:
-        for name, files in duplicate_helpers.items():
+        for name, files in dup_helpers.items():
             add("duplicates", name, f"Helper '{name}' defined in {len(files)} files: {', '.join(files)}", f"code|duplicates|{name}")
+
+
+def _add_file_checks(add, active_rules: set[str], config: CodeConfig, state: _ScanState) -> None:
+    for err in state.syntax_errors:
+        rel = str(err["file"])
+        add("syntax_error", f"{rel}:{err['line']}", f"Syntax error: {err['message']}", f"code|syntax_error|{rel}", rel)
+    if "tokens" in active_rules:
+        for hit in state.forbidden_hits:
+            rel, tok = str(hit["file"]), str(hit["token"])
+            add("tokens", f"{rel}:{hit['line']}", f"Forbidden token '{tok}'", f"code|tokens|{rel}|{tok}", rel)
     if "complexity" in active_rules:
-        for item in high_complexity:
+        for item in state.high_complexity:
+            rel, fn = str(item["file"]), str(item["function"])
+            add("complexity", f"{rel}:{item['line']}", f"Function '{fn}' has CC={item['cc']} > {config.max_cc}", f"code|complexity|{rel}|{fn}", rel)
+    if "file_lines" in active_rules and config.max_file_lines > 0:
+        for item in state.long_files:
             rel = str(item["file"])
-            fn = str(item["function"])
-            add("complexity", f"{rel}:{item['line']}", f"Function '{fn}' has CC={item['cc']} > {max_cc}", f"code|complexity|{rel}|{fn}", rel)
-    if "file_lines" in active_rules and max_file_lines > 0:
-        for item in long_files:
-            rel = str(item["file"])
-            add("file_lines", rel, f"{item['lines']} lines exceeds max_file_lines={max_file_lines}", f"code|file_lines|{rel}", rel)
+            add("file_lines", rel, f"{item['lines']} lines exceeds max_file_lines={config.max_file_lines}", f"code|file_lines|{rel}", rel)
     if "dead_code" in active_rules:
-        for item in unused_imports:
-            rel = str(item["file"])
-            name = str(item["name"])
+        for item in state.unused_imports:
+            rel, name = str(item["file"]), str(item["name"])
             add("dead_code", f"{rel}:{item['line']}", f"Unused import '{name}' ({item['target']})", f"code|dead_code|import|{rel}|{name}", rel)
-        for item in unused_private_functions:
-            rel = str(item["file"])
-            fn = str(item["function"])
+        for item in state.unused_private_functions:
+            rel, fn = str(item["file"]), str(item["function"])
             add("dead_code", f"{rel}:{item['line']}", f"Unused private function '{fn}'", f"code|dead_code|func|{rel}|{fn}", rel)
-    return checks
 
 
 def _skipped_result(reason: str, mode: str) -> dict[str, object]:
@@ -458,141 +462,100 @@ def _skipped_result(reason: str, mode: str) -> dict[str, object]:
     }
 
 
-def _scan_file_metrics(
-    tree: ast.Module,
-    lines: list[str],
-    rel_path: str,
-    token_re: re.Pattern[str] | None,
-    max_cc: int,
-    max_func_lines: int,
-    max_file_lines: int,
-    forbidden_hits: list[dict[str, object]],
-    high_complexity: list[dict[str, object]],
-    long_functions: list[dict[str, object]],
-    long_files: list[dict[str, object]],
-) -> None:
-    if max_file_lines > 0 and len(lines) > max_file_lines:
-        long_files.append({"file": rel_path, "lines": len(lines)})
-    if token_re is not None:
-        for lineno, line in enumerate(lines, 1):
-            for match in token_re.finditer(line):
-                forbidden_hits.append({"file": rel_path, "line": lineno, "token": match.group(0)})
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            cc = _cyclomatic_complexity(node)
-            if cc > max_cc:
-                high_complexity.append({"file": rel_path, "function": node.name, "line": node.lineno, "cc": cc})
-            length = (node.end_lineno or node.lineno) - node.lineno + 1
-            if length > max_func_lines:
-                long_functions.append({"file": rel_path, "function": node.name, "line": node.lineno, "lines": length})
-
-
-def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
-    """Run Python AST checks; automatically skips when no Python sources exist."""
-    resolved = Path(root).resolve()
-    effective_mode = "off" if not config.enabled else config.mode
-    if effective_mode == "off":
-        return _skipped_result("disabled by config", "off")
-
-    skip_dirs = set(config.skip_dirs)
+def _discover_source_modules(resolved: Path, config: CodeConfig, skip_dirs: set[str]) -> dict[Path, str]:
     file_modules: dict[Path, str] = {}
     for rel_root in config.source_roots:
         src_dir = resolved / rel_root
         if not src_dir.is_dir():
             continue
         for path in _iter_py_files(src_dir, skip_dirs):
-            rel_posix = path.relative_to(resolved).as_posix()
-            if _matches_any(rel_posix, config.ignore_files):
-                continue
-            file_modules[path] = _module_name(src_dir, path)
+            if not _matches_any(path.relative_to(resolved).as_posix(), config.ignore_files):
+                file_modules[path] = _module_name(src_dir, path)
+    return file_modules
 
+
+def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
+    """Run Python AST checks; automatically skips when no Python sources exist."""
+    resolved = Path(root).resolve()
+    if config.mode == "off":
+        return _skipped_result("disabled by config", "off")
+    skip_dirs = set(config.skip_dirs)
+    file_modules = _discover_source_modules(resolved, config, skip_dirs)
     if not file_modules:
-        return _skipped_result("no Python source files", effective_mode)
+        return _skipped_result("no Python source files", config.mode)
 
-    active_rules = {r for r in config.rules if r in VALID_RULES}
     all_modules = set(file_modules.values())
     packages = sorted({mod.split(".")[0] for mod in all_modules if mod})
-    package_graph: dict[str, set[str]] = {pkg: set() for pkg in packages}
-    module_graph: dict[str, set[str]] = {mod: set() for mod in all_modules if mod}
-    helper_names = set(config.duplicate_helpers)
-    duplicate_defs: dict[str, list[str]] = defaultdict(list)
-    forbidden_hits: list[dict[str, object]] = []
-    high_complexity: list[dict[str, object]] = []
-    long_functions: list[dict[str, object]] = []
-    long_files: list[dict[str, object]] = []
-    unused_imports: list[dict[str, object]] = []
-    unused_private_functions: list[dict[str, object]] = []
+    state = _ScanState(
+        package_graph={pkg: set() for pkg in packages},
+        module_graph={mod: set() for mod in all_modules if mod},
+    )
     token_re = re.compile("|".join(re.escape(t) for t in config.forbidden_tokens)) if config.forbidden_tokens else None
+    helper_names = set(config.duplicate_helpers)
     ref_roots = tuple(dict.fromkeys((*config.source_roots, *config.extra_reference_roots)))
     external_refs = _collect_repo_external_refs(resolved, ref_roots, skip_dirs)
-    total_lines = 0
 
     for path, mod in sorted(file_modules.items()):
-        rel_path = path.relative_to(resolved).as_posix()
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        lines = text.splitlines()
-        total_lines += len(lines)
-        tree = ast.parse(text, filename=rel_path)
+        _analyze_file(resolved, path, mod, all_modules, config, token_re, helper_names, external_refs, state)
 
-        _scan_file_metrics(
-            tree, lines, rel_path, token_re, config.max_cc, config.max_func_lines,
-            config.max_file_lines, forbidden_hits, high_complexity, long_functions, long_files,
-        )
-        _scan_dead_code(tree, path, rel_path, external_refs, unused_imports, unused_private_functions)
+    dup_ignores = config.rule_ignores.get("duplicates", ())
+    duplicate_helpers = {
+        k: sorted(f for f in v if not _matches_any(f, dup_ignores))
+        for k, v in sorted(state.duplicate_defs.items())
+    }
+    duplicate_helpers = {k: v for k, v in duplicate_helpers.items() if len(v) > 1}
+    package_cycles = _tarjan_sccs(state.package_graph)
+    module_cycles = _tarjan_sccs(state.module_graph)
+    dag_violations = _check_dag(config.dag, state.package_graph, state.module_graph)
 
-        src_pkg = mod.split(".")[0] if mod else ""
-        imp_mods, imp_pkgs = _collect_imports(tree, mod, path.name == "__init__.py", all_modules)
-        if src_pkg in package_graph:
-            package_graph[src_pkg].update(p for p in imp_pkgs if p != src_pkg)
-        if mod in module_graph:
-            module_graph[mod].update(m for m in imp_mods if m != mod)
+    state.high_complexity.sort(key=lambda i: (-int(i["cc"]), str(i["file"]), int(i["line"])))
+    state.long_functions.sort(key=lambda i: (-int(i["lines"]), str(i["file"]), int(i["line"])))
+    state.long_files.sort(key=lambda i: (-int(i["lines"]), str(i["file"])))
+    state.unused_imports.sort(key=lambda i: (str(i["file"]), int(i["line"]), str(i["name"])))
+    state.unused_private_functions.sort(key=lambda i: (str(i["file"]), int(i["line"]), str(i["function"])))
 
-        if helper_names:
-            seen: set[str] = set()
-            for stmt in tree.body:
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in helper_names and stmt.name not in seen:
-                    seen.add(stmt.name)
-                    duplicate_defs[stmt.name].append(rel_path)
+    checks: list[dict[str, object]] = []
+    warn_rules = set(config.warn_rules)
 
-    package_cycles = _tarjan_sccs(package_graph)
-    module_cycles = _tarjan_sccs(module_graph)
-    dag_violations = _check_dag(config.dag, package_graph, module_graph)
-    duplicate_helpers = {k: sorted(v) for k, v in sorted(duplicate_defs.items()) if len(v) > 1}
-    high_complexity.sort(key=lambda i: (-int(i["cc"]), str(i["file"]), int(i["line"])))
-    long_functions.sort(key=lambda i: (-int(i["lines"]), str(i["file"]), int(i["line"])))
-    long_files.sort(key=lambda i: (-int(i["lines"]), str(i["file"])))
-    unused_imports.sort(key=lambda i: (str(i["file"]), int(i["line"]), str(i["name"])))
-    unused_private_functions.sort(key=lambda i: (str(i["file"]), int(i["line"]), str(i["function"])))
+    def add(rule: str, target: str, message: str, fingerprint: str, file_path: str = "") -> None:
+        if file_path and _matches_any(file_path, config.rule_ignores.get(rule, ())):
+            return
+        checks.append({
+            "gate": "code",
+            "rule": rule,
+            "level": "warning",
+            "blocking": config.mode == "strict" and rule not in warn_rules,
+            "target": target,
+            "fingerprint": fingerprint,
+            "message": message,
+        })
 
-    checks = _build_checks(
-        active_rules, effective_mode, set(config.warn_rules), config.rule_ignores,
-        dag_violations, package_cycles, module_cycles, forbidden_hits,
-        duplicate_helpers, high_complexity, long_files, unused_imports,
-        unused_private_functions, config.max_cc, config.max_file_lines,
-    )
-    blocking = sum(1 for item in checks if item["blocking"])
+    active_rules = {r for r in config.rules if r in VALID_RULES}
+    _add_structure_checks(add, active_rules, dag_violations, package_cycles, module_cycles, duplicate_helpers)
+    _add_file_checks(add, active_rules, config, state)
     return {
         "gate": "code",
-        "mode": effective_mode,
+        "mode": config.mode,
         "skipped": False,
         "warnings": len(checks),
-        "blocking_warnings": blocking,
+        "blocking_warnings": sum(1 for item in checks if item["blocking"]),
         "baselined_warnings": 0,
         "info": 0,
         "checks": checks,
         "metrics": {
             "packages": packages,
             "file_count": len(file_modules),
-            "line_count": total_lines,
+            "line_count": state.total_lines,
+            "syntax_errors": state.syntax_errors,
             "dag_violations": dag_violations,
             "package_cycles": package_cycles,
             "module_cycles": module_cycles,
-            "forbidden_tokens": forbidden_hits,
+            "forbidden_tokens": state.forbidden_hits,
             "duplicate_helpers": duplicate_helpers,
-            "high_complexity": high_complexity,
-            "long_functions": long_functions,
-            "long_files": long_files,
-            "unused_imports": unused_imports,
-            "unused_private_functions": unused_private_functions,
+            "high_complexity": state.high_complexity,
+            "long_functions": state.long_functions,
+            "long_files": state.long_files,
+            "unused_imports": state.unused_imports,
+            "unused_private_functions": state.unused_private_functions,
         },
     }

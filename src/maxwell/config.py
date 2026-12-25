@@ -14,7 +14,7 @@ import tomllib
 from typing import Any
 
 
-CONFIG_FILENAME = "repo_guard.toml"
+CONFIG_FILENAME = "maxwell.toml"
 VALID_MODES = ("strict", "warn", "off")
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
@@ -299,7 +299,7 @@ class MainGateConfig:
         "AGENTS.md",
         "doc/ARCHITECTURE.md",
         "pyproject.toml",
-        "repo_guard.toml",
+        "maxwell.toml",
     )
     require_checklist: bool = True
     allow_agent_ack: bool = True
@@ -319,7 +319,7 @@ class MainGateConfig:
 
 
 @dataclass(frozen=True)
-class RepoGuardConfig:
+class MaxwellConfig:
     docs: DocsConfig = field(default_factory=DocsConfig)
     code: CodeConfig = field(default_factory=CodeConfig)
     disk: DiskConfig = field(default_factory=DiskConfig)
@@ -587,14 +587,14 @@ def _parse_main_gate(section: dict[str, Any]) -> MainGateConfig:
     )
 
 
-def load_config(root: Path, config_path: Path | None = None) -> RepoGuardConfig:
-    """Load ``repo_guard.toml`` from ``root`` (or explicit path), falling back to defaults."""
+def load_config(root: Path, config_path: Path | None = None) -> MaxwellConfig:
+    """Load ``maxwell.toml`` from ``root`` (or explicit path), falling back to defaults."""
     target = config_path if config_path is not None else Path(root) / CONFIG_FILENAME
     if not target.is_file():
-        return RepoGuardConfig()
+        return MaxwellConfig()
     data = tomllib.loads(target.read_text(encoding="utf-8-sig"))
-    _reject_unknown_keys(data, _TOP_LEVEL_KEYS, "repo_guard.toml")
-    return RepoGuardConfig(
+    _reject_unknown_keys(data, _TOP_LEVEL_KEYS, "maxwell.toml")
+    return MaxwellConfig(
         docs=_parse_docs(data.get("docs", {})),
         code=_parse_code(data.get("code", {})),
         disk=_parse_disk(data.get("disk", {})),

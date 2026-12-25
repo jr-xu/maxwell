@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from repo_guard.code_gate import check_code
-from repo_guard.config import CodeConfig
+from maxwell.code_gate import check_code
+from maxwell.config import CodeConfig
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -196,7 +196,7 @@ def test_skip_dirs_pruning_and_overlapping_source_roots(tmp_path: Path, monkeypa
         scanned.append(Path(path).resolve())
         return real_scandir(path)
 
-    monkeypatch.setattr("repo_guard.code_gate.os.scandir", spy_scandir)
+    monkeypatch.setattr("maxwell.code_gate.os.scandir", spy_scandir)
     cfg = CodeConfig(
         source_roots=("src", "."),
         extra_reference_roots=(),

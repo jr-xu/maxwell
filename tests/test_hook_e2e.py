@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from repo_guard.cli import main
+from maxwell.cli import main
 
 
 _ACK_RE = re.compile(r"MAIN_CHECKLIST_ACK=([0-9a-f]{12})")
@@ -29,7 +29,7 @@ def _find_sh() -> str | None:
 def _run_git(cwd: Path, *args: str, extra_env: dict[str, str] | None = None, input_text: str | None = None):
     env = {k: v for k, v in os.environ.items() if k != "MAIN_CHECKLIST_ACK"}
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["REPO_GUARD_BIN"] = ""
+    env["MAXWELL_BIN"] = ""
     if extra_env:
         env.update(extra_env)
     res = subprocess.run(
@@ -49,9 +49,9 @@ def _run_git(cwd: Path, *args: str, extra_env: dict[str, str] | None = None, inp
 
 
 def _make_runner_shim(tmp_path: Path) -> Path:
-    shim = tmp_path / "repo-guard-bin"
+    shim = tmp_path / "maxwell-bin"
     py_posix = Path(sys.executable).resolve().as_posix()
-    shim.write_text(f'#!/bin/sh\nexec "{py_posix}" -B -m repo_guard "$@"\n', encoding="utf-8", newline="\n")
+    shim.write_text(f'#!/bin/sh\nexec "{py_posix}" -B -m maxwell "$@"\n', encoding="utf-8", newline="\n")
     if sys.platform != "win32":
         os.chmod(shim, 0o755)
     return shim
@@ -96,7 +96,7 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
     repo = tmp_path / "pyrepo"
     _bootstrap_repo(repo, python_repo=True)
     shim = _make_runner_shim(tmp_path)
-    base_env = {"REPO_GUARD_BIN": str(shim)}
+    base_env = {"MAXWELL_BIN": str(shim)}
     oid0 = _run_git(repo, "rev-parse", "refs/heads/main").stdout.strip()
 
     for args in (("pack-refs", "--all"), ("gc",), ("reset", "--hard", "HEAD")):
@@ -115,7 +115,7 @@ def test_hook_enforces_gates_protected_files_ack_and_worktree(tmp_path: Path) ->
     r_block = _run_git(repo, "commit", "-m", "stray", extra_env={**base_env, "MAIN_CHECKLIST_ACK": idx_tree})
     combined_block = r_block.stdout + "\n" + r_block.stderr
     assert r_block.returncode != 0
-    assert "repo-guard gate failed" in combined_block
+    assert "maxwell gate failed" in combined_block
     assert "unexpected_md" in combined_block
     assert _run_git(repo, "rev-parse", "refs/heads/main").stdout.strip() == oid0
     _run_git(repo, "rm", "-f", "PLAN.md")
@@ -166,7 +166,7 @@ def test_hook_works_on_non_python_repo_and_multi_branch_and_corrupt_config(tmp_p
     repo = tmp_path / "jsrepo"
     _bootstrap_repo(repo, python_repo=False)
     shim = _make_runner_shim(tmp_path)
-    base_env = {"REPO_GUARD_BIN": str(shim)}
+    base_env = {"MAXWELL_BIN": str(shim)}
 
     (repo / "index.js").write_text("export const v = 2;\n", encoding="utf-8", newline="\n")
     _run_git(repo, "add", "index.js")
@@ -177,14 +177,14 @@ def test_hook_works_on_non_python_repo_and_multi_branch_and_corrupt_config(tmp_p
     assert _run_git(repo, "commit", "-m", "bump js", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)}).returncode == 0
 
     # Multi-branch atomic transaction checks ALL configured protected branches
-    (repo / "repo_guard.toml").write_text(
+    (repo / "maxwell.toml").write_text(
         '[docs]\nallowed_md = ["AGENTS.md", "README.md", "doc/*.md"]\n'
         '[code]\nmode = "off"\n'
         '[main_gate]\nbranches = ["main", "release"]\nprotected_files = ["AGENTS.md"]\n',
         encoding="utf-8",
         newline="\n",
     )
-    _run_git(repo, "add", "repo_guard.toml")
+    _run_git(repo, "add", "maxwell.toml")
     r_cfg = _run_git(repo, "commit", "-m", "multi-branch", extra_env=base_env)
     m_cfg = _ACK_RE.search(r_cfg.stdout + "\n" + r_cfg.stderr)
     assert m_cfg is not None
@@ -212,22 +212,22 @@ def test_hook_works_on_non_python_repo_and_multi_branch_and_corrupt_config(tmp_p
     assert _run_git(repo, "rev-parse", "release").stdout.strip() == rel_oid_before
 
     # Corrupt TOML fails closed
-    (repo / "repo_guard.toml").write_text("[broken\n", encoding="utf-8", newline="\n")
+    (repo / "maxwell.toml").write_text("[broken\n", encoding="utf-8", newline="\n")
     (repo / "x.txt").write_text("x\n", encoding="utf-8", newline="\n")
     _run_git(repo, "add", "x.txt")
     r_corrupt = _run_git(repo, "commit", "-m", "corrupt", extra_env=base_env)
     assert r_corrupt.returncode != 0
-    assert "repo-guard: error:" in (r_corrupt.stdout + "\n" + r_corrupt.stderr)
+    assert "maxwell: error:" in (r_corrupt.stdout + "\n" + r_corrupt.stderr)
 
 
 def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
     repo = tmp_path / "policy"
     _bootstrap_repo(repo, python_repo=False)
     shim = _make_runner_shim(tmp_path)
-    base_env = {"REPO_GUARD_BIN": str(shim)}
+    base_env = {"MAXWELL_BIN": str(shim)}
 
     def write_policy(extra: str) -> None:
-        (repo / "repo_guard.toml").write_text(
+        (repo / "maxwell.toml").write_text(
             '[docs]\nallowed_md = ["AGENTS.md", "README.md", "doc/*.md"]\n'
             '[code]\nmode = "off"\n'
             f'[main_gate]\n{extra}\n',
@@ -279,9 +279,9 @@ def test_hook_detects_non_ascii_protected_file(tmp_path: Path) -> None:
     repo = tmp_path / "unicode"
     _bootstrap_repo(repo, python_repo=False)
     shim = _make_runner_shim(tmp_path)
-    base_env = {"REPO_GUARD_BIN": str(shim)}
+    base_env = {"MAXWELL_BIN": str(shim)}
 
-    (repo / "repo_guard.toml").write_text(
+    (repo / "maxwell.toml").write_text(
         '[docs]\nallowed_md = ["AGENTS.md", "README.md", "doc/*.md", "架构.md"]\n'
         '[code]\nmode = "off"\n'
         '[main_gate]\nbranches = ["main"]\nprotected_files = ["架构.md"]\n',
@@ -289,7 +289,7 @@ def test_hook_detects_non_ascii_protected_file(tmp_path: Path) -> None:
         newline="\n",
     )
     (repo / "架构.md").write_text("# 架构\n", encoding="utf-8", newline="\n")
-    _run_git(repo, "add", "repo_guard.toml", "架构.md")
+    _run_git(repo, "add", "maxwell.toml", "架构.md")
     r_first = _run_git(repo, "commit", "-m", "add unicode protected file", extra_env=base_env)
     comb_first = r_first.stdout + "\n" + r_first.stderr
     assert r_first.returncode != 0

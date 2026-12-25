@@ -10,7 +10,7 @@ import re
 import subprocess
 from urllib.parse import unquote
 
-from repo_guard.config import DocsConfig, is_junction_path, match_glob_path
+from maxwell.config import DocsConfig, is_junction_path, match_glob_path
 
 
 _LOCAL_PATH_RE = re.compile(

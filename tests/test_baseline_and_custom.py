@@ -6,15 +6,15 @@ import json
 from pathlib import Path
 import sys
 
-from repo_guard.baseline import apply_baseline, extract_baseline_counts, load_baseline, save_baseline
-from repo_guard.cli import main
-from repo_guard.config import CustomCheckConfig
-from repo_guard.custom_gate import check_custom
+from maxwell.baseline import apply_baseline, extract_baseline_counts, load_baseline, save_baseline
+from maxwell.cli import main
+from maxwell.config import CustomCheckConfig
+from maxwell.custom_gate import check_custom
 
 
 def test_baseline_ratchet_line_shift_new_warning_and_stale(tmp_path: Path, capsys) -> None:
-    (tmp_path / "repo_guard.toml").write_text(
-        '[baseline]\nfile = ".repo_guard_baseline.json"\n[docs]\nline_limits = {}\n',
+    (tmp_path / "maxwell.toml").write_text(
+        '[baseline]\nfile = ".maxwell_baseline.json"\n[docs]\nline_limits = {}\n',
         encoding="utf-8",
     )
     (tmp_path / "src").mkdir()

@@ -7,7 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 
-from repo_guard.config import MainGateConfig
+from maxwell.config import MainGateConfig
 
 
 def _branch_case_arms(branches: tuple[str, ...]) -> str:
@@ -54,7 +54,7 @@ fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [ -z "$REPO_ROOT" ]; then
-  echo "repo-guard: error: bare repository unsupported; aborting protected branch update." >&2
+  echo "maxwell: error: bare repository unsupported; aborting protected branch update." >&2
   exit 1
 fi
 COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
@@ -63,50 +63,50 @@ if [ -n "$COMMON_DIR" ] && [ -d "$COMMON_DIR/.." ]; then
   MAIN_ROOT="$(CDPATH= cd -- "$COMMON_DIR/.." && (pwd -W 2>/dev/null || pwd))"
 fi
 
-RG_MODE=""
-RG_BIN=""
+MW_MODE=""
+MW_BIN=""
 for CAND in \\
-  "${REPO_GUARD_BIN:-}" \\
-  "$REPO_ROOT/.venv/Scripts/repo-guard.exe" \\
-  "$REPO_ROOT/.venv/bin/repo-guard" \\
-  "$MAIN_ROOT/.venv/Scripts/repo-guard.exe" \\
-  "$MAIN_ROOT/.venv/bin/repo-guard" \\
-  "$(command -v repo-guard 2>/dev/null || true)" \\
-  "${HOME:-}/.local/bin/repo-guard.exe" \\
-  "${HOME:-}/.local/bin/repo-guard"
+  "${MAXWELL_BIN:-}" \\
+  "$REPO_ROOT/.venv/Scripts/maxwell.exe" \\
+  "$REPO_ROOT/.venv/bin/maxwell" \\
+  "$MAIN_ROOT/.venv/Scripts/maxwell.exe" \\
+  "$MAIN_ROOT/.venv/bin/maxwell" \\
+  "$(command -v maxwell 2>/dev/null || true)" \\
+  "${HOME:-}/.local/bin/maxwell.exe" \\
+  "${HOME:-}/.local/bin/maxwell"
 do
   if [ -n "$CAND" ] && [ -x "$CAND" ]; then
-    RG_MODE="bin"
-    RG_BIN="$CAND"
+    MW_MODE="bin"
+    MW_BIN="$CAND"
     break
   fi
 done
 
-if [ -z "$RG_BIN" ]; then
+if [ -z "$MW_BIN" ]; then
   for PY in \\
     "$REPO_ROOT/.venv/Scripts/python.exe" \\
     "$MAIN_ROOT/.venv/Scripts/python.exe" \\
     "$REPO_ROOT/.venv/bin/python" \\
     "$MAIN_ROOT/.venv/bin/python"
   do
-    if [ -n "$PY" ] && [ -x "$PY" ] && "$PY" -B -c "import repo_guard" >/dev/null 2>&1; then
-      RG_MODE="py"
-      RG_BIN="$PY"
+    if [ -n "$PY" ] && [ -x "$PY" ] && "$PY" -B -c "import maxwell" >/dev/null 2>&1; then
+      MW_MODE="py"
+      MW_BIN="$PY"
       break
     fi
   done
 fi
 
-if [ -z "$RG_BIN" ]; then
-  echo "repo-guard: error: executable not found; aborting protected branch update." >&2
+if [ -z "$MW_BIN" ]; then
+  echo "maxwell: error: executable not found; aborting protected branch update." >&2
   exit 1
 fi
 
-run_rg() {
-  if [ "$RG_MODE" = "bin" ]; then
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 "$RG_BIN" "$@"
+run_mw() {
+  if [ "$MW_MODE" = "bin" ]; then
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 "$MW_BIN" "$@"
   else
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 "$RG_BIN" -B -m repo_guard "$@"
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 "$MW_BIN" -B -m maxwell "$@"
   fi
 }
 
@@ -116,7 +116,7 @@ if (exec </dev/tty >/dev/tty) 2>/dev/null; then
 fi
 
 EVAL_RC=0
-printf '%s\\n' "$UPDATES" | run_rg _hook-evaluate --root "$REPO_ROOT" --tty "$HAS_TTY" || EVAL_RC=$?
+printf '%s\\n' "$UPDATES" | run_mw _hook-evaluate --root "$REPO_ROOT" --tty "$HAS_TTY" || EVAL_RC=$?
 if [ "$EVAL_RC" -eq 0 ]; then
   exit 0
 fi

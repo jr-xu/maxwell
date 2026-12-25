@@ -1,6 +1,6 @@
 # Architecture
 
-`repo-guard` is a zero-runtime-dependency anti-entropy toolkit (Python 3.11+ standard library only). Module dependencies flow strictly top-down.
+`maxwell` is a zero-runtime-dependency anti-entropy toolkit (Python 3.11+ standard library only). Module dependencies flow strictly top-down.
 
 | Module | Direct Deps | Responsibility |
 |---|---|---|
@@ -17,6 +17,6 @@
 ## Protected-Branch Transaction Flow
 
 1. Git invokes `reference-transaction` during `prepared`; the shell pre-filter exits `0` immediately when no configured branch changes substantively.
-2. For one or more matched branch updates, the hook invokes `repo-guard _hook-evaluate` once (clearing `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`).
+2. For one or more matched branch updates, the hook invokes `maxwell _hook-evaluate` once (clearing `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`).
 3. `_hook-evaluate` runs configured gates with baseline ratcheting, checks `protected_files`, and verifies `allow_agent_ack` / `protected_files_require_tty` / `ack_env_var`.
 4. Exit `0` approves, exit `42` triggers `/dev/tty` `[y/N]` confirmation in the shell, and any other exit fails closed and aborts the transaction atomically.

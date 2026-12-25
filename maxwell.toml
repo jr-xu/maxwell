@@ -11,8 +11,8 @@ check_local_paths = true
 ignore_gitignored = true
 path_scan_extra = [
     "pyproject.toml",
-    "repo_guard.toml",
-    "src/repo_guard/templates.py",
+    "maxwell.toml",
+    "src/maxwell/templates.py",
 ]
 
 [docs.line_limits]
@@ -30,24 +30,24 @@ max_func_lines = 90
 max_file_lines = 0
 
 [code.dag]
-"repo_guard.config" = []
-"repo_guard.baseline" = []
-"repo_guard.custom_gate" = ["repo_guard.config"]
-"repo_guard.doc_gate" = ["repo_guard.config"]
-"repo_guard.code_gate" = ["repo_guard.config"]
-"repo_guard.disk_gate" = ["repo_guard.config"]
-"repo_guard.templates" = ["repo_guard.config"]
-"repo_guard.hook" = ["repo_guard.config"]
-"repo_guard.cli" = [
-    "repo_guard",
-    "repo_guard.config",
-    "repo_guard.baseline",
-    "repo_guard.custom_gate",
-    "repo_guard.doc_gate",
-    "repo_guard.code_gate",
-    "repo_guard.disk_gate",
-    "repo_guard.templates",
-    "repo_guard.hook",
+"maxwell.config" = []
+"maxwell.baseline" = []
+"maxwell.custom_gate" = ["maxwell.config"]
+"maxwell.doc_gate" = ["maxwell.config"]
+"maxwell.code_gate" = ["maxwell.config"]
+"maxwell.disk_gate" = ["maxwell.config"]
+"maxwell.templates" = ["maxwell.config"]
+"maxwell.hook" = ["maxwell.config"]
+"maxwell.cli" = [
+    "maxwell",
+    "maxwell.config",
+    "maxwell.baseline",
+    "maxwell.custom_gate",
+    "maxwell.doc_gate",
+    "maxwell.code_gate",
+    "maxwell.disk_gate",
+    "maxwell.templates",
+    "maxwell.hook",
 ]
 
 [disk]
@@ -67,7 +67,7 @@ protected_files = [
     "AGENTS.md",
     "doc/ARCHITECTURE.md",
     "pyproject.toml",
-    "repo_guard.toml",
+    "maxwell.toml",
 ]
 require_checklist = true
 allow_agent_ack = true

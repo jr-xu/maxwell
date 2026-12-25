@@ -3,14 +3,15 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "repo-guard"
+name = "maxwell-demon"
 version = "0.1.0"
 description = "Zero-dependency anti-entropy guardrails for docs, disk hygiene, Python AST checks, custom checks, and branch transactions"
 readme = "README.md"
 license = { file = "LICENSE" }
-authors = [{ name = "repo-guard contributors" }]
+authors = [{ name = "maxwell contributors" }]
 requires-python = ">=3.11"
 keywords = [
+    "maxwell",
     "git-hooks",
     "code-quality",
     "anti-entropy",
@@ -35,10 +36,10 @@ dependencies = []
 dev = ["pytest>=8.3,<10"]
 
 [project.scripts]
-repo-guard = "repo_guard.cli:main"
+maxwell = "maxwell.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/repo_guard"]
+packages = ["src/maxwell"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

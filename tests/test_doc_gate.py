@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
-from repo_guard.config import DocsConfig
-from repo_guard.doc_gate import check_docs, match_md_pattern
+from maxwell.config import DocsConfig
+from maxwell.doc_gate import check_docs, match_md_pattern
 
 
 def _put(root: Path, rel: str, text: str = "") -> None:

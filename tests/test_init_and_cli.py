@@ -1,4 +1,4 @@
-"""Tests for repo-guard init, check, prune, and idempotency."""
+"""Tests for maxwell init, check, prune, and idempotency."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from repo_guard.cli import main
+from maxwell.cli import main
 
 
 def _init_git(root: Path) -> None:
@@ -19,7 +19,7 @@ def test_init_python_repo_and_idempotency(tmp_path: Path, capsys) -> None:
     (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
 
     assert main(["init", str(tmp_path)]) == 0
-    assert (tmp_path / "repo_guard.toml").is_file()
+    assert (tmp_path / "maxwell.toml").is_file()
     assert (tmp_path / "AGENTS.md").is_file()
     assert (tmp_path / "doc" / "ARCHITECTURE.md").is_file()
     assert (tmp_path / ".git" / "hooks" / "reference-transaction").is_file()
@@ -45,7 +45,7 @@ def test_init_lang_zh_and_cli_error_exit_codes(tmp_path: Path, capsys) -> None:
     _init_git(zh_repo)
     assert main(["init", str(zh_repo), "--lang", "zh", "--no-hook"]) == 0
     assert "项目协作规则" in (zh_repo / "AGENTS.md").read_text(encoding="utf-8")
-    assert "合入受保护分支前代码原则检查清单" in (zh_repo / "repo_guard.toml").read_text(encoding="utf-8")
+    assert "合入受保护分支前代码原则检查清单" in (zh_repo / "maxwell.toml").read_text(encoding="utf-8")
 
     with pytest.raises(SystemExit) as exc_ver:
         main(["--version"])
@@ -60,21 +60,21 @@ def test_init_lang_zh_and_cli_error_exit_codes(tmp_path: Path, capsys) -> None:
     # Invalid TOML -> clean exit 2 (no traceback)
     bad = tmp_path / "bad"
     bad.mkdir()
-    (bad / "repo_guard.toml").write_text("[oops\n", encoding="utf-8")
+    (bad / "maxwell.toml").write_text("[oops\n", encoding="utf-8")
     assert main(["check", str(bad)]) == 2
-    assert "repo-guard: error:" in capsys.readouterr().err
+    assert "maxwell: error:" in capsys.readouterr().err
 
     # Unknown --only -> exit 2
     assert main(["check", str(zh_repo), "--only", "bogus"]) == 2
-    assert "repo-guard: error:" in capsys.readouterr().err
+    assert "maxwell: error:" in capsys.readouterr().err
 
     # Explicit missing --baseline -> exit 2
     assert main(["check", str(zh_repo), "--baseline", "missing.json"]) == 2
-    assert "repo-guard: error:" in capsys.readouterr().err
+    assert "maxwell: error:" in capsys.readouterr().err
 
     # install-hook outside git repo -> exit 2
     assert main(["install-hook", str(bad)]) == 2
-    assert "repo-guard: error:" in capsys.readouterr().err
+    assert "maxwell: error:" in capsys.readouterr().err
 
 
 def test_init_non_python_repo_and_githooks_mode(tmp_path: Path, capsys) -> None:
@@ -138,7 +138,7 @@ def test_init_preset_ratchet_and_minimal(tmp_path: Path, capsys) -> None:
     (brown / "README.md").write_text("# Legacy readme\n", encoding="utf-8")
 
     assert main(["init", str(brown), "--preset", "ratchet", "--no-hook"]) == 0
-    assert (brown / ".repo_guard_baseline.json").is_file()
+    assert (brown / ".maxwell_baseline.json").is_file()
     assert not (brown / "doc" / "ARCHITECTURE.md").exists()
     capsys.readouterr()
     assert main(["check", str(brown), "--strict", "--json"]) == 0

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 
-from repo_guard.config import DEFAULT_CODE_RULES, CodeConfig, is_junction_path, match_glob_path
+from maxwell.config import DEFAULT_CODE_RULES, CodeConfig, is_junction_path, match_glob_path
 
 
 VALID_RULES = DEFAULT_CODE_RULES

@@ -6,8 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from repo_guard.config import DiskConfig
-from repo_guard.disk_gate import check_disk, prune_ephemeral
+from maxwell.config import DiskConfig
+from maxwell.disk_gate import check_disk, prune_ephemeral
 
 
 def test_detects_stray_build_pycache_ephemeral_and_budget(tmp_path: Path) -> None:

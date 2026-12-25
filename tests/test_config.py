@@ -6,26 +6,26 @@ from pathlib import Path
 
 import pytest
 
-from repo_guard.config import (
+from maxwell.config import (
     DEFAULT_CHECKLIST,
     CodeConfig,
     CustomCheckConfig,
     MainGateConfig,
-    RepoGuardConfig,
+    MaxwellConfig,
     load_config,
 )
 
 
 def test_load_config_returns_defaults_when_missing(tmp_path: Path) -> None:
     cfg = load_config(tmp_path)
-    assert cfg == RepoGuardConfig()
+    assert cfg == MaxwellConfig()
     assert cfg.main_gate.branches == ("main",)
     assert cfg.main_gate.checklist == DEFAULT_CHECKLIST
     assert cfg.code.max_cc == 35
 
 
 def test_load_config_merges_toml_overrides(tmp_path: Path) -> None:
-    (tmp_path / "repo_guard.toml").write_text(
+    (tmp_path / "maxwell.toml").write_text(
         """
 [docs]
 allowed_md = ["README.md", "doc/*.md"]
@@ -70,13 +70,13 @@ checklist = "custom checklist"
 
 
 def test_load_config_rejects_invalid_types(tmp_path: Path) -> None:
-    (tmp_path / "repo_guard.toml").write_text('[code]\nmax_cc = "bad"\n', encoding="utf-8")
+    (tmp_path / "maxwell.toml").write_text('[code]\nmax_cc = "bad"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="max_cc"):
         load_config(tmp_path)
 
 
 def test_load_config_new_options_and_validation(tmp_path: Path) -> None:
-    (tmp_path / "repo_guard.toml").write_text(
+    (tmp_path / "maxwell.toml").write_text(
         """
 [docs]
 mode = "warn"
@@ -129,11 +129,11 @@ ack_env_var = "MY_ACK"
     assert cfg.main_gate.protected_files_require_tty is True
     assert cfg.main_gate.ack_env_var == "MY_ACK"
 
-    (tmp_path / "repo_guard.toml").write_text('[docs]\nmode = "bogus"\n', encoding="utf-8")
+    (tmp_path / "maxwell.toml").write_text('[docs]\nmode = "bogus"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="mode"):
         load_config(tmp_path)
 
-    (tmp_path / "repo_guard.toml").write_text('[main_gate]\nack_env_var = "BAD-VAR"\n', encoding="utf-8")
+    (tmp_path / "maxwell.toml").write_text('[main_gate]\nack_env_var = "BAD-VAR"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="ack_env_var"):
         load_config(tmp_path)
 
@@ -153,7 +153,7 @@ def test_load_config_strict_validation(tmp_path: Path) -> None:
         ('[disk]\nbuild_limit_mb = -5\n', "build_limit_mb"),
     ]
     for toml_text, pattern in cases:
-        (tmp_path / "repo_guard.toml").write_text(toml_text, encoding="utf-8")
+        (tmp_path / "maxwell.toml").write_text(toml_text, encoding="utf-8")
         with pytest.raises(ValueError, match=pattern):
             load_config(tmp_path)
 

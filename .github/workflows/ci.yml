@@ -25,4 +25,4 @@ jobs:
       - name: Run test suite
         run: python -B -m pytest -q -o cache_dir=.build/pytest-cache
       - name: Run strict self-check
-        run: repo-guard check --strict
+        run: maxwell check --strict

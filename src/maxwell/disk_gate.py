@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from repo_guard.config import DiskConfig, is_junction_path, match_glob_path, safe_rmtree
+from maxwell.config import DiskConfig, is_junction_path, match_glob_path, safe_rmtree
 
 
 _MIB = 1024 * 1024

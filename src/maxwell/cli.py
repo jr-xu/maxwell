@@ -1,4 +1,4 @@
-"""Command-line interface for repo-guard."""
+"""Command-line interface for maxwell."""
 
 from __future__ import annotations
 
@@ -12,15 +12,15 @@ import sys
 import tomllib
 from typing import Sequence
 
-from repo_guard import __version__
-from repo_guard.baseline import apply_baseline, extract_baseline_counts, load_baseline, save_baseline
-from repo_guard.code_gate import check_code
-from repo_guard.config import CONFIG_FILENAME, RepoGuardConfig, load_config
-from repo_guard.custom_gate import check_custom
-from repo_guard.disk_gate import check_disk, prune_ephemeral
-from repo_guard.doc_gate import check_docs
-from repo_guard.hook import install_hook
-from repo_guard.templates import (
+from maxwell import __version__
+from maxwell.baseline import apply_baseline, extract_baseline_counts, load_baseline, save_baseline
+from maxwell.code_gate import check_code
+from maxwell.config import CONFIG_FILENAME, MaxwellConfig, load_config
+from maxwell.custom_gate import check_custom
+from maxwell.disk_gate import check_disk, prune_ephemeral
+from maxwell.doc_gate import check_docs
+from maxwell.hook import install_hook
+from maxwell.templates import (
     VALID_LANGS,
     VALID_PRESETS,
     render_agents_md,
@@ -29,7 +29,7 @@ from repo_guard.templates import (
 )
 
 
-DEFAULT_BASELINE_FILENAME = ".repo_guard_baseline.json"
+DEFAULT_BASELINE_FILENAME = ".maxwell_baseline.json"
 _NON_PACKAGE_DIRS = frozenset({
     "tests", "scripts", "docs", "doc", "frontend", "data",
     ".git", ".venv", ".build", "node_modules",
@@ -40,7 +40,7 @@ _CANDIDATE_PROTECTED = (
     "doc/ARCHITECTURE.md",
     "docs/architecture.md",
     "pyproject.toml",
-    "repo_guard.toml",
+    "maxwell.toml",
 )
 
 
@@ -59,7 +59,7 @@ def _detect_python_layout(root: Path) -> tuple[bool, bool]:
 
 
 def _detect_protected_files(root: Path) -> tuple[str, ...]:
-    defaults = ["AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "repo_guard.toml"]
+    defaults = ["AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "maxwell.toml"]
     found = [rel for rel in _CANDIDATE_PROTECTED if (root / rel).is_file()]
     return tuple(dict.fromkeys([*defaults, *found]))
 
@@ -81,7 +81,7 @@ def _parse_only(raw: str) -> set[str]:
     return selected
 
 
-def _run_gates(root: Path, config: RepoGuardConfig, selected: set[str]) -> list[dict[str, object]]:
+def _run_gates(root: Path, config: MaxwellConfig, selected: set[str]) -> list[dict[str, object]]:
     results: list[dict[str, object]] = []
     if "code" in selected:
         results.append(check_code(root, config.code))
@@ -96,7 +96,7 @@ def _run_gates(root: Path, config: RepoGuardConfig, selected: set[str]) -> list[
 
 def _resolve_baseline_path(
     root: Path,
-    config: RepoGuardConfig,
+    config: MaxwellConfig,
     override: Path | None,
     *,
     require_exists: bool = False,
@@ -150,7 +150,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
             config = load_config(root)
             print(f"[hook] {install_hook(root, config.main_gate, mode=args.hooks_path)}")
         else:
-            print("[skipped] Git repository not initialized; run 'repo-guard install-hook' after 'git init'")
+            print("[skipped] Git repository not initialized; run 'maxwell install-hook' after 'git init'")
     return 0
 
 
@@ -312,7 +312,7 @@ def _cmd_hook_evaluate(args: argparse.Namespace) -> int:
 
     refs_label = ", ".join(ref for ref, _ in updates)
     if sum(int(i["blocking_warnings"]) for i in results) > 0:
-        print(f"\n[repo-guard gate failed] Aborting update to {refs_label}:", file=sys.stderr)
+        print(f"\n[maxwell gate failed] Aborting update to {refs_label}:", file=sys.stderr)
         print(_format_gate_summary(results, stats), file=sys.stderr)
         return 1
 
@@ -362,7 +362,7 @@ def _cmd_hook_evaluate(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="repo-guard",
+        prog="maxwell",
         description="Zero-dependency anti-entropy guardrails for docs, disk, Python AST, custom checks, and branch hooks.",
     )
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
@@ -372,7 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="{init,install-hook,baseline,check,prune}",
     )
 
-    p_init = sub.add_parser("init", help="Bootstrap repo_guard.toml, core docs, baseline, and hook")
+    p_init = sub.add_parser("init", help="Bootstrap maxwell.toml, core docs, baseline, and hook")
     p_init.add_argument("path", nargs="?", default=".", help="Target repository directory")
     p_init.add_argument("--preset", choices=VALID_PRESETS, default="strict")
     p_init.add_argument("--lang", choices=VALID_LANGS, default="en")
@@ -390,7 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_base.add_argument("path", nargs="?", default=".", help="Target repository directory")
     p_base.add_argument("--root", default=None, help="Alias for positional repository path")
     p_base.add_argument("--only", default="code,doc,disk,custom")
-    p_base.add_argument("--config", type=Path, default=None, help="Explicit repo_guard.toml path")
+    p_base.add_argument("--config", type=Path, default=None, help="Explicit maxwell.toml path")
     p_base.add_argument("--output", type=Path, default=None, help="Explicit baseline JSON path")
     p_base.set_defaults(func=_cmd_baseline)
 
@@ -398,7 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("path", nargs="?", default=".", help="Target repository directory")
     p_check.add_argument("--root", default=None, help="Alias for positional repository path")
     p_check.add_argument("--only", default="code,doc,disk,custom", help="Comma-separated subset of code,doc,disk,custom")
-    p_check.add_argument("--config", type=Path, default=None, help="Explicit repo_guard.toml path")
+    p_check.add_argument("--config", type=Path, default=None, help="Explicit maxwell.toml path")
     p_check.add_argument("--baseline", type=Path, default=None, help="Explicit baseline JSON path")
     p_check.add_argument("--no-baseline", action="store_true", help="Ignore baseline and report full debt")
     p_check.add_argument("--strict", action="store_true", help="Exit 1 when blocking warnings > 0")
@@ -408,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune = sub.add_parser("prune", help="Safely remove reproducible caches and stray build entries")
     p_prune.add_argument("path", nargs="?", default=".", help="Target repository directory")
     p_prune.add_argument("--root", default=None, help="Alias for positional repository path")
-    p_prune.add_argument("--config", type=Path, default=None, help="Explicit repo_guard.toml path")
+    p_prune.add_argument("--config", type=Path, default=None, help="Explicit maxwell.toml path")
     p_prune.add_argument("--strict", action="store_true", help="Verify disk gate passes after pruning")
     p_prune.set_defaults(func=_cmd_prune)
 
@@ -434,5 +434,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except (ValueError, RuntimeError, FileNotFoundError, tomllib.TOMLDecodeError, json.JSONDecodeError) as exc:
-        print(f"repo-guard: error: {exc}", file=sys.stderr)
+        print(f"maxwell: error: {exc}", file=sys.stderr)
         return 2

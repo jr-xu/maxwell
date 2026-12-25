@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
-from repo_guard.config import CustomCheckConfig
+from maxwell.config import CustomCheckConfig
 
 
 def _last_output_line(stdout: str, stderr: str) -> str:

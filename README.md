@@ -13,16 +13,17 @@ Zero-dependency anti-entropy guardrails for repositories (Python 3.11+ standard 
 
 ## Install
 
-Requires Python 3.11+ and Git.
+Requires Python 3.11+ and Git 2.31+.
 
 ```bash
-# Recommended global editable install via uv
+# From PyPI (once published)
+uv tool install maxwell-demon
+# Or: pip install maxwell-demon
+
+# From a local checkout (recommended for development)
 uv tool install --editable .
 # If ~/.local/bin is not yet on PATH:
 uv tool update-shell
-
-# Or install into any virtual environment
-pip install -e .
 ```
 
 ## Quick Start

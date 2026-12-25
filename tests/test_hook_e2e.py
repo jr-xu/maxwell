@@ -32,6 +32,11 @@ def _run_git(cwd: Path, *args: str, extra_env: dict[str, str] | None = None, inp
     env["MAXWELL_BIN"] = ""
     if extra_env:
         env.update(extra_env)
+    run_kwargs: dict[str, object] = {}
+    if sys.platform == "win32":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        run_kwargs["start_new_session"] = True
     res = subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -39,6 +44,7 @@ def _run_git(cwd: Path, *args: str, extra_env: dict[str, str] | None = None, inp
         capture_output=True,
         env=env,
         check=False,
+        **run_kwargs,
     )
     return subprocess.CompletedProcess(
         res.args,

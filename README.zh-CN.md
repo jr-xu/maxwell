@@ -13,15 +13,17 @@
 
 ## 安装
 
-需要 Python 3.11+ 与 Git：
+需要 Python 3.11+ 与 Git 2.31+：
 
 ```bash
+# 从 PyPI 安装（发布后）
+uv tool install maxwell-demon
+# 或：pip install maxwell-demon
+
+# 从本地源码可编辑安装
 uv tool install --editable .
 # 若 ~/.local/bin 不在 PATH 中，执行一次并重开终端：
 uv tool update-shell
-
-# 或安装到指定虚拟环境：
-pip install -e .
 ```
 
 ## 快速接入

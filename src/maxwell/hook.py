@@ -75,7 +75,7 @@ for CAND in \\
   "${HOME:-}/.local/bin/maxwell.exe" \\
   "${HOME:-}/.local/bin/maxwell"
 do
-  if [ -n "$CAND" ] && [ -x "$CAND" ]; then
+  if [ -n "$CAND" ] && [ -f "$CAND" ] && [ -x "$CAND" ]; then
     MW_MODE="bin"
     MW_BIN="$CAND"
     break
@@ -89,7 +89,7 @@ if [ -z "$MW_BIN" ]; then
     "$REPO_ROOT/.venv/bin/python" \\
     "$MAIN_ROOT/.venv/bin/python"
   do
-    if [ -n "$PY" ] && [ -x "$PY" ] && "$PY" -B -c "import maxwell" >/dev/null 2>&1; then
+    if [ -n "$PY" ] && [ -f "$PY" ] && [ -x "$PY" ] && "$PY" -B -c "import maxwell" >/dev/null 2>&1; then
       MW_MODE="py"
       MW_BIN="$PY"
       break

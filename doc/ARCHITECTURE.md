@@ -4,17 +4,19 @@
 
 | 模块 | 直接依赖 | 职责 |
 |---|---|---|
-| `config` | 无仓内依赖 | 配置数据模型、`repo_guard.toml` 加载与默认 9 条检查清单 |
-| `doc_gate` | `config` | 全仓 Markdown 分段通配符白名单、行数上限、链接/锚点与本机路径检测 |
-| `code_gate` | `config` | Python AST 检查（DAG、循环依赖、禁用符号、重复函数、复杂度、死代码）；非 Python 仓自动跳过 |
-| `disk_gate` | `config` | 构建目录白名单、目录预算、`__pycache__`、临时目录、Git 垃圾对象与大文件检测/安全清理 |
-| `templates` | `config` | 生成新仓库所需的 `AGENTS.md`、`doc/ARCHITECTURE.md` 与 `repo_guard.toml` |
-| `hook` | `config` | 渲染与安装 POSIX `/bin/sh` `reference-transaction` 钩子 |
-| `cli` | 全部模块 | 暴露 `init`、`install-hook`、`check`、`prune` 与内部 `_hook-config` 子命令 |
+| `config` | 无仓内依赖 | 配置模型、共享分段 glob 匹配、`repo_guard.toml` 加载与默认检查清单 |
+| `baseline` | 无仓内依赖 | 多重集存量基线棘轮：冻结历史告警并仅阻断新增回归 |
+| `doc_gate` | `config` | Markdown 白名单、`.gitignore` 豁免、路径忽略、行数上限、链接/锚点与本机路径检测 |
+| `code_gate` | `config` | Python AST 检查（DAG、循环、禁用词、重复函数、CC、可选文件行数、死代码） |
+| `disk_gate` | `config` | 构建目录白名单、目录预算、`__pycache__`、临时目录、Git 垃圾对象与大文件豁免/清理 |
+| `custom_gate` | `config` | 运行 `[[custom_checks]]` 自定义命令门禁（如 `ruff`/`eslint`/`tsc`） |
+| `templates` | `config` | 按 `--preset strict\|ratchet\|minimal` 生成配置与核心文档 |
+| `hook` | `config` | 渲染与安装 POSIX `/bin/sh` `reference-transaction` 钩子（自动探测 `~/.local/bin`） |
+| `cli` | 全部模块 | 暴露 `init`、`install-hook`、`baseline`、`check`、`prune` 与 `_hook-config` |
 
-## `main` 分支事务闸门流程
+## 受保护分支事务闸门流程
 
-1. Git 在 `prepared` 阶段调用 `reference-transaction`；仅拦截对受保护分支（默认 `main`）的实质性更新。
-2. 先以 `-B -X utf8` 执行 `repo-guard check --strict`（清除 `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`），任一告警立即原子中止且不可跳过。
-3. 读取 `protected_files` 与 `checklist`，若触及受保护核心文件则打印 `[重要提醒]` 高亮提示。
-4. 交互终端通过 `/dev/tty` 请求 `[y/N]`；非交互终端输出 9 条清单与 `MAIN_CHECKLIST_ACK=<12位tree哈希>`，代理审阅 Diff 后重试放行。
+1. Git 在 `prepared` 阶段调用 `reference-transaction`；仅拦截受保护分支（默认 `main`）的实质性更新。
+2. 读取 `main_gate.enabled`（`false` 直接放行），再执行 `repo-guard check --strict` 硬阻断（支持基线棘轮与 `warn`/`off` 分级）。
+3. 核对 `protected_files` 与 `require_checklist`；触及核心文件时打印 `[重要提醒]`。
+4. 按 `allow_agent_ack`、`protected_files_require_tty` 与 `ack_env_var` 选择交互 `/dev/tty` `[y/N]` 或非交互树哈希自检放行。

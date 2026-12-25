@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 from functools import cache
 from html import unescape
 import os
@@ -11,7 +10,7 @@ import re
 import subprocess
 from urllib.parse import unquote
 
-from repo_guard.config import DocsConfig
+from repo_guard.config import DocsConfig, match_glob_path
 
 
 _LOCAL_PATH_RE = re.compile(r"(?<![a-z0-9_])[a-z]:[\\/]|[\\/]Users[\\/]", re.I | re.ASCII)
@@ -30,29 +29,13 @@ _EXPLICIT_ANCHOR_RE = re.compile(
 _URL_RE = re.compile(r"https?://[^\s)]+", re.I)
 
 
-def _match_segments(parts: tuple[str, ...], pat_parts: tuple[str, ...], i: int = 0, j: int = 0) -> bool:
-    if i == len(parts) and j == len(pat_parts):
-        return True
-    if j == len(pat_parts):
-        return False
-    token = pat_parts[j]
-    if token == "**":
-        if _match_segments(parts, pat_parts, i, j + 1):
-            return True
-        return i < len(parts) and _match_segments(parts, pat_parts, i + 1, j)
-    if i == len(parts):
-        return False
-    if fnmatch.fnmatchcase(parts[i], token):
-        return _match_segments(parts, pat_parts, i + 1, j + 1)
-    return False
-
-
 def match_md_pattern(parts: tuple[str, ...], pattern: str) -> bool:
     """Match relative path segments against a POSIX glob where ``*`` never crosses ``/``."""
-    normalized = pattern.replace("\\", "/").strip("/")
-    if not normalized:
-        return False
-    return _match_segments(parts, tuple(normalized.split("/")))
+    return match_glob_path("/".join(parts), pattern)
+
+
+def _is_ignored(rel_posix: str, patterns: tuple[str, ...]) -> bool:
+    return any(match_glob_path(rel_posix, pat) for pat in patterns)
 
 
 def _is_allowed_path(root: Path, path: Path, skip_fold: set[str]) -> bool:
@@ -135,10 +118,10 @@ def _check_links(root: Path, source: Path, lines: list[str], skip_fold: set[str]
             if not _is_allowed_path(root, target, skip_fold):
                 continue
             if not target.exists():
-                yield f"line {number}: broken link target '{href}'"
+                yield href, f"line {number}: broken link target '{href}'"
             elif fragment and target.suffix.lower() == ".md" and target.is_file():
                 if unquote(fragment) not in get_anchors(target):
-                    yield f"line {number}: missing anchor '{href}'"
+                    yield href, f"line {number}: missing anchor '{href}'"
 
 
 def _gitignored_paths(root: Path, rel_paths: list[str]) -> set[str]:
@@ -170,22 +153,35 @@ def _check_local_paths(lines: list[str]):
 def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
     """Run read-only documentation checks under ``root``."""
     resolved = Path(root).resolve()
-    if not config.enabled:
+    effective_mode = "off" if not config.enabled else config.mode
+    if effective_mode == "off":
         return {
             "gate": "doc",
+            "mode": "off",
             "skipped": True,
             "reason": "disabled by config",
             "warnings": 0,
+            "blocking_warnings": 0,
+            "baselined_warnings": 0,
             "info": 0,
             "checks": [],
             "metrics": {"markdown_files": 0},
         }
 
+    is_blocking = effective_mode == "strict"
     skip_fold = {name.casefold() for name in config.skip_dirs}
     checks: list[dict[str, object]] = []
 
-    def report(rule: str, level: str, target: str, message: str) -> None:
-        checks.append({"gate": "doc", "rule": rule, "level": level, "target": target, "message": message})
+    def report(rule: str, level: str, target: str, message: str, fingerprint: str) -> None:
+        checks.append({
+            "gate": "doc",
+            "rule": rule,
+            "level": level,
+            "blocking": is_blocking if level == "warning" else False,
+            "target": target,
+            "fingerprint": fingerprint,
+            "message": message,
+        })
 
     @cache
     def read_lines(path: Path) -> list[str]:
@@ -210,47 +206,68 @@ def check_docs(root: Path, config: DocsConfig) -> dict[str, object]:
     allowed_md_files: list[Path] = []
     md_count = 0
     for path, rel in discovered_md:
-        if rel.as_posix() in ignored_md:
+        rel_posix = rel.as_posix()
+        if rel_posix in ignored_md or _is_ignored(rel_posix, config.ignore_files):
             continue
         md_count += 1
-        if any(match_md_pattern(rel.parts, pat) for pat in config.allowed_md):
+        if any(match_glob_path(rel_posix, pat) for pat in config.allowed_md):
             allowed_md_files.append(path)
         else:
-            report("unexpected_md", "warning", rel.as_posix(), "Markdown file is outside allowed_md whitelist")
+            report(
+                "unexpected_md",
+                "warning",
+                rel_posix,
+                "Markdown file is outside allowed_md whitelist",
+                f"doc|unexpected_md|{rel_posix}",
+            )
 
     for rel_str, limit in sorted(config.line_limits.items()):
+        if _is_ignored(rel_str, config.ignore_files):
+            continue
         path = resolved / rel_str
         if not _is_allowed_path(resolved, path, skip_fold) or not path.is_file():
-            report("entry_lines", "info", rel_str, "entry document missing")
+            report("entry_lines", "info", rel_str, "entry document missing", f"doc|entry_lines|{rel_str}")
             continue
         count = len(read_lines(path))
         if count > limit:
-            report("entry_lines", "warning", rel_str, f"{count} lines exceeds limit {limit}")
+            report(
+                "entry_lines",
+                "warning",
+                rel_str,
+                f"{count} lines exceeds limit {limit}",
+                f"doc|entry_lines|{rel_str}",
+            )
 
     for path in allowed_md_files:
         rel_str = path.relative_to(resolved).as_posix()
         lines = read_lines(path)
         if config.check_links:
-            for message in _check_links(resolved, path, lines, skip_fold, get_anchors):
-                report("broken_link", "warning", rel_str, message)
+            for href, message in _check_links(resolved, path, lines, skip_fold, get_anchors):
+                report("broken_link", "warning", rel_str, message, f"doc|broken_link|{rel_str}|{href}")
         if config.check_local_paths:
             for message in _check_local_paths(lines):
-                report("local_path", "warning", rel_str, message)
+                report("local_path", "warning", rel_str, message, f"doc|local_path|{rel_str}")
 
     if config.check_local_paths:
         for rel_str in config.path_scan_extra:
+            if _is_ignored(rel_str, config.ignore_files):
+                continue
             path = resolved / rel_str
             if not _is_allowed_path(resolved, path, skip_fold) or not path.is_file():
                 continue
             for message in _check_local_paths(read_lines(path)):
-                report("local_path", "warning", rel_str, message)
+                report("local_path", "warning", rel_str, message, f"doc|local_path|{rel_str}")
 
     warnings = sum(1 for item in checks if item["level"] == "warning")
+    blocking = sum(1 for item in checks if item["level"] == "warning" and item["blocking"])
     info_count = len(checks) - warnings
     return {
         "gate": "doc",
+        "mode": effective_mode,
         "skipped": False,
         "warnings": warnings,
+        "blocking_warnings": blocking,
+        "baselined_warnings": 0,
         "info": info_count,
         "checks": checks,
         "metrics": {"markdown_files": md_count, "allowed_files": len(allowed_md_files)},

@@ -1,4 +1,5 @@
 [docs]
+mode = "strict"
 allowed_md = [
     "AGENTS.md",
     "README.md",
@@ -6,6 +7,7 @@ allowed_md = [
 ]
 check_links = true
 check_local_paths = true
+ignore_gitignored = true
 path_scan_extra = [
     "pyproject.toml",
     "repo_guard.toml",
@@ -18,13 +20,17 @@ path_scan_extra = [
 "doc/ARCHITECTURE.md" = 60
 
 [code]
+mode = "strict"
 source_roots = ["src"]
 extra_reference_roots = ["tests"]
 max_cc = 35
 max_func_lines = 120
+max_file_lines = 0
 
 [code.dag]
 "repo_guard.config" = []
+"repo_guard.baseline" = []
+"repo_guard.custom_gate" = ["repo_guard.config"]
 "repo_guard.doc_gate" = ["repo_guard.config"]
 "repo_guard.code_gate" = ["repo_guard.config"]
 "repo_guard.disk_gate" = ["repo_guard.config"]
@@ -32,6 +38,8 @@ max_func_lines = 120
 "repo_guard.hook" = ["repo_guard.config"]
 "repo_guard.cli" = [
     "repo_guard.config",
+    "repo_guard.baseline",
+    "repo_guard.custom_gate",
     "repo_guard.doc_gate",
     "repo_guard.code_gate",
     "repo_guard.disk_gate",
@@ -40,6 +48,7 @@ max_func_lines = 120
 ]
 
 [disk]
+mode = "strict"
 build_dir = ".build"
 allowed_build_entries = ["pytest-cache", "pytest-temp"]
 build_limit_mb = 512.0
@@ -49,6 +58,7 @@ check_git_garbage = true
 max_tracked_file_kb = 1024.0
 
 [main_gate]
+enabled = true
 branches = ["main"]
 protected_files = [
     "AGENTS.md",
@@ -56,3 +66,7 @@ protected_files = [
     "pyproject.toml",
     "repo_guard.toml",
 ]
+require_checklist = true
+allow_agent_ack = true
+protected_files_require_tty = false
+ack_env_var = "MAIN_CHECKLIST_ACK"

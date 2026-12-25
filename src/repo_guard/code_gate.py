@@ -7,11 +7,15 @@ from collections import defaultdict
 from pathlib import Path
 import re
 
-from repo_guard.config import CodeConfig
+from repo_guard.config import CodeConfig, match_glob_path
 
 
-VALID_RULES = ("dag", "cycles", "tokens", "duplicates", "complexity", "dead_code")
+VALID_RULES = ("dag", "cycles", "tokens", "duplicates", "complexity", "file_lines", "dead_code")
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+def _matches_any(rel_path: str, patterns: tuple[str, ...]) -> bool:
+    return any(match_glob_path(rel_path, pat) for pat in patterns)
 
 
 def _iter_py_files(base_dir: Path, skip_dirs: set[str]) -> list[Path]:
@@ -369,59 +373,126 @@ def _check_dag(
 
 def _build_checks(
     active_rules: set[str],
+    effective_mode: str,
+    warn_rules: set[str],
+    rule_ignores: dict[str, tuple[str, ...]],
     dag_violations: list[dict[str, str]],
     package_cycles: list[list[str]],
     module_cycles: list[list[str]],
     forbidden_hits: list[dict[str, object]],
     duplicate_helpers: dict[str, list[str]],
     high_complexity: list[dict[str, object]],
+    long_files: list[dict[str, object]],
     unused_imports: list[dict[str, object]],
     unused_private_functions: list[dict[str, object]],
     max_cc: int,
+    max_file_lines: int,
 ) -> list[dict[str, object]]:
     checks: list[dict[str, object]] = []
 
-    def add(rule: str, target: str, message: str) -> None:
-        checks.append({"gate": "code", "rule": rule, "level": "warning", "target": target, "message": message})
+    def add(rule: str, target: str, message: str, fingerprint: str, file_path: str = "") -> None:
+        if file_path and _matches_any(file_path, rule_ignores.get(rule, ())):
+            return
+        checks.append({
+            "gate": "code",
+            "rule": rule,
+            "level": "warning",
+            "blocking": effective_mode == "strict" and rule not in warn_rules,
+            "target": target,
+            "fingerprint": fingerprint,
+            "message": message,
+        })
 
     if "dag" in active_rules:
         for item in dag_violations:
-            add("dag", f"{item['source']} -> {item['target']}", f"Disallowed dependency {item['source']} -> {item['target']}")
+            pair = f"{item['source']} -> {item['target']}"
+            add("dag", pair, f"Disallowed dependency {pair}", f"code|dag|{item['source']}->{item['target']}")
     if "cycles" in active_rules:
         for scc in package_cycles:
-            add("cycles", "package_scc", f"Package cycle: {' <-> '.join(scc)}")
+            joined = ",".join(scc)
+            add("cycles", "package_scc", f"Package cycle: {' <-> '.join(scc)}", f"code|cycles|package|{joined}")
         for scc in module_cycles:
-            add("cycles", "module_scc", f"Module cycle ({len(scc)}): {', '.join(scc)}")
+            joined = ",".join(scc)
+            add("cycles", "module_scc", f"Module cycle ({len(scc)}): {', '.join(scc)}", f"code|cycles|module|{joined}")
     if "tokens" in active_rules:
         for hit in forbidden_hits:
-            add("tokens", f"{hit['file']}:{hit['line']}", f"Forbidden token '{hit['token']}'")
+            rel = str(hit["file"])
+            tok = str(hit["token"])
+            add("tokens", f"{rel}:{hit['line']}", f"Forbidden token '{tok}'", f"code|tokens|{rel}|{tok}", rel)
     if "duplicates" in active_rules:
         for name, files in duplicate_helpers.items():
-            add("duplicates", name, f"Helper '{name}' defined in {len(files)} files: {', '.join(files)}")
+            add("duplicates", name, f"Helper '{name}' defined in {len(files)} files: {', '.join(files)}", f"code|duplicates|{name}")
     if "complexity" in active_rules:
         for item in high_complexity:
-            add("complexity", f"{item['file']}:{item['line']}", f"Function '{item['function']}' has CC={item['cc']} > {max_cc}")
+            rel = str(item["file"])
+            fn = str(item["function"])
+            add("complexity", f"{rel}:{item['line']}", f"Function '{fn}' has CC={item['cc']} > {max_cc}", f"code|complexity|{rel}|{fn}", rel)
+    if "file_lines" in active_rules and max_file_lines > 0:
+        for item in long_files:
+            rel = str(item["file"])
+            add("file_lines", rel, f"{item['lines']} lines exceeds max_file_lines={max_file_lines}", f"code|file_lines|{rel}", rel)
     if "dead_code" in active_rules:
         for item in unused_imports:
-            add("dead_code", f"{item['file']}:{item['line']}", f"Unused import '{item['name']}' ({item['target']})")
+            rel = str(item["file"])
+            name = str(item["name"])
+            add("dead_code", f"{rel}:{item['line']}", f"Unused import '{name}' ({item['target']})", f"code|dead_code|import|{rel}|{name}", rel)
         for item in unused_private_functions:
-            add("dead_code", f"{item['file']}:{item['line']}", f"Unused private function '{item['function']}'")
+            rel = str(item["file"])
+            fn = str(item["function"])
+            add("dead_code", f"{rel}:{item['line']}", f"Unused private function '{fn}'", f"code|dead_code|func|{rel}|{fn}", rel)
     return checks
+
+
+def _skipped_result(reason: str, mode: str) -> dict[str, object]:
+    return {
+        "gate": "code",
+        "mode": mode,
+        "skipped": True,
+        "reason": reason,
+        "warnings": 0,
+        "blocking_warnings": 0,
+        "baselined_warnings": 0,
+        "info": 0,
+        "checks": [],
+        "metrics": {"file_count": 0, "line_count": 0},
+    }
+
+
+def _scan_file_metrics(
+    tree: ast.Module,
+    lines: list[str],
+    rel_path: str,
+    token_re: re.Pattern[str] | None,
+    max_cc: int,
+    max_func_lines: int,
+    max_file_lines: int,
+    forbidden_hits: list[dict[str, object]],
+    high_complexity: list[dict[str, object]],
+    long_functions: list[dict[str, object]],
+    long_files: list[dict[str, object]],
+) -> None:
+    if max_file_lines > 0 and len(lines) > max_file_lines:
+        long_files.append({"file": rel_path, "lines": len(lines)})
+    if token_re is not None:
+        for lineno, line in enumerate(lines, 1):
+            for match in token_re.finditer(line):
+                forbidden_hits.append({"file": rel_path, "line": lineno, "token": match.group(0)})
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            cc = _cyclomatic_complexity(node)
+            if cc > max_cc:
+                high_complexity.append({"file": rel_path, "function": node.name, "line": node.lineno, "cc": cc})
+            length = (node.end_lineno or node.lineno) - node.lineno + 1
+            if length > max_func_lines:
+                long_functions.append({"file": rel_path, "function": node.name, "line": node.lineno, "lines": length})
 
 
 def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
     """Run Python AST checks; automatically skips when no Python sources exist."""
     resolved = Path(root).resolve()
-    if not config.enabled:
-        return {
-            "gate": "code",
-            "skipped": True,
-            "reason": "disabled by config",
-            "warnings": 0,
-            "info": 0,
-            "checks": [],
-            "metrics": {"file_count": 0, "line_count": 0},
-        }
+    effective_mode = "off" if not config.enabled else config.mode
+    if effective_mode == "off":
+        return _skipped_result("disabled by config", "off")
 
     skip_dirs = set(config.skip_dirs)
     file_modules: dict[Path, str] = {}
@@ -430,18 +501,13 @@ def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
         if not src_dir.is_dir():
             continue
         for path in _iter_py_files(src_dir, skip_dirs):
+            rel_posix = path.relative_to(resolved).as_posix()
+            if _matches_any(rel_posix, config.ignore_files):
+                continue
             file_modules[path] = _module_name(src_dir, path)
 
     if not file_modules:
-        return {
-            "gate": "code",
-            "skipped": True,
-            "reason": "no Python source files",
-            "warnings": 0,
-            "info": 0,
-            "checks": [],
-            "metrics": {"file_count": 0, "line_count": 0},
-        }
+        return _skipped_result("no Python source files", effective_mode)
 
     active_rules = {r for r in config.rules if r in VALID_RULES}
     all_modules = set(file_modules.values())
@@ -453,6 +519,7 @@ def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
     forbidden_hits: list[dict[str, object]] = []
     high_complexity: list[dict[str, object]] = []
     long_functions: list[dict[str, object]] = []
+    long_files: list[dict[str, object]] = []
     unused_imports: list[dict[str, object]] = []
     unused_private_functions: list[dict[str, object]] = []
     token_re = re.compile("|".join(re.escape(t) for t in config.forbidden_tokens)) if config.forbidden_tokens else None
@@ -467,20 +534,10 @@ def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
         total_lines += len(lines)
         tree = ast.parse(text, filename=rel_path)
 
-        if token_re is not None:
-            for lineno, line in enumerate(lines, 1):
-                for match in token_re.finditer(line):
-                    forbidden_hits.append({"file": rel_path, "line": lineno, "token": match.group(0)})
-
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                cc = _cyclomatic_complexity(node)
-                if cc > config.max_cc:
-                    high_complexity.append({"file": rel_path, "function": node.name, "line": node.lineno, "cc": cc})
-                length = (node.end_lineno or node.lineno) - node.lineno + 1
-                if length > config.max_func_lines:
-                    long_functions.append({"file": rel_path, "function": node.name, "line": node.lineno, "lines": length})
-
+        _scan_file_metrics(
+            tree, lines, rel_path, token_re, config.max_cc, config.max_func_lines,
+            config.max_file_lines, forbidden_hits, high_complexity, long_functions, long_files,
+        )
         _scan_dead_code(tree, path, rel_path, external_refs, unused_imports, unused_private_functions)
 
         src_pkg = mod.split(".")[0] if mod else ""
@@ -503,25 +560,24 @@ def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
     duplicate_helpers = {k: sorted(v) for k, v in sorted(duplicate_defs.items()) if len(v) > 1}
     high_complexity.sort(key=lambda i: (-int(i["cc"]), str(i["file"]), int(i["line"])))
     long_functions.sort(key=lambda i: (-int(i["lines"]), str(i["file"]), int(i["line"])))
+    long_files.sort(key=lambda i: (-int(i["lines"]), str(i["file"])))
     unused_imports.sort(key=lambda i: (str(i["file"]), int(i["line"]), str(i["name"])))
     unused_private_functions.sort(key=lambda i: (str(i["file"]), int(i["line"]), str(i["function"])))
 
     checks = _build_checks(
-        active_rules,
-        dag_violations,
-        package_cycles,
-        module_cycles,
-        forbidden_hits,
-        duplicate_helpers,
-        high_complexity,
-        unused_imports,
-        unused_private_functions,
-        config.max_cc,
+        active_rules, effective_mode, set(config.warn_rules), config.rule_ignores,
+        dag_violations, package_cycles, module_cycles, forbidden_hits,
+        duplicate_helpers, high_complexity, long_files, unused_imports,
+        unused_private_functions, config.max_cc, config.max_file_lines,
     )
+    blocking = sum(1 for item in checks if item["blocking"])
     return {
         "gate": "code",
+        "mode": effective_mode,
         "skipped": False,
         "warnings": len(checks),
+        "blocking_warnings": blocking,
+        "baselined_warnings": 0,
         "info": 0,
         "checks": checks,
         "metrics": {
@@ -535,6 +591,7 @@ def check_code(root: Path, config: CodeConfig) -> dict[str, object]:
             "duplicate_helpers": duplicate_helpers,
             "high_complexity": high_complexity,
             "long_functions": long_functions,
+            "long_files": long_files,
             "unused_imports": unused_imports,
             "unused_private_functions": unused_private_functions,
         },

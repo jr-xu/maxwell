@@ -60,7 +60,7 @@ if [ -n "$COMMON_DIR" ] && [ -d "$COMMON_DIR/.." ]; then
   MAIN_ROOT="$(CDPATH= cd -- "$COMMON_DIR/.." && (pwd -W 2>/dev/null || pwd))"
 fi
 
-# 查找 repo-guard 运行入口（支持主仓、linked worktree、uv tool 与环境变量覆盖）
+# 查找 repo-guard 运行入口（支持主仓、linked worktree、PATH、uv tool 默认目录与环境变量覆盖）
 RG_MODE=""
 RG_BIN=""
 if [ -n "${{REPO_GUARD_BIN:-}}" ] && [ -x "$REPO_GUARD_BIN" ]; then
@@ -81,6 +81,12 @@ elif [ -n "$MAIN_ROOT" ] && [ -x "$MAIN_ROOT/.venv/bin/repo-guard" ]; then
 elif command -v repo-guard >/dev/null 2>&1; then
   RG_MODE="bin"
   RG_BIN="$(command -v repo-guard)"
+elif [ -n "${{HOME:-}}" ] && [ -x "$HOME/.local/bin/repo-guard.exe" ]; then
+  RG_MODE="bin"
+  RG_BIN="$HOME/.local/bin/repo-guard.exe"
+elif [ -n "${{HOME:-}}" ] && [ -x "$HOME/.local/bin/repo-guard" ]; then
+  RG_MODE="bin"
+  RG_BIN="$HOME/.local/bin/repo-guard"
 elif [ -n "$REPO_ROOT" ] && [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
   RG_MODE="py"
   RG_BIN="$REPO_ROOT/.venv/Scripts/python.exe"
@@ -108,7 +114,18 @@ run_rg() {{
   fi
 }}
 
-# 1. 先执行严格机械门禁（不可被 MAIN_CHECKLIST_ACK 或 y 跳过）
+CR="$(printf '\\r')"
+get_policy() {{
+  VAL="$(run_rg _hook-config --root "$REPO_ROOT" --field "$1" 2>/dev/null || true)"
+  printf '%s' "${{VAL%"$CR"}}"
+}}
+
+GATE_ENABLED="$(get_policy enabled)"
+if [ "$GATE_ENABLED" = "false" ]; then
+  exit 0
+fi
+
+# 1. 先执行严格机械门禁（不可被确认环境变量或 y 跳过）
 if ! GATE_OUT="$(run_rg check --root "$REPO_ROOT" --strict 2>&1)"; then
   cat >&2 <<EOF
 
@@ -126,7 +143,6 @@ else
   CHANGED_FILES="$(git diff-tree --no-commit-id --name-only -r --root "$TARGET_OID" 2>/dev/null || true)"
 fi
 
-CR="$(printf '\\r')"
 PROTECTED_LIST="$(run_rg _hook-config --root "$REPO_ROOT" --field protected-files 2>/dev/null || true)"
 PROTECTED_HITS=""
 if [ -n "$PROTECTED_LIST" ]; then
@@ -147,12 +163,34 @@ $PROTECTED_LIST
 EOF
 fi
 
+REQUIRE_CHECKLIST="$(get_policy require-checklist)"
+if [ "$REQUIRE_CHECKLIST" = "false" ]; then
+  if [ -n "$PROTECTED_HITS" ]; then
+    echo "[重要提醒] 本次放行包含受保护核心文件: ${{PROTECTED_HITS}}" >&2
+  fi
+  exit 0
+fi
+
+ALLOW_AGENT_ACK="$(get_policy allow-agent-ack)"
+[ -n "$ALLOW_AGENT_ACK" ] || ALLOW_AGENT_ACK="true"
+PROTECTED_REQUIRE_TTY="$(get_policy protected-files-require-tty)"
+[ -n "$PROTECTED_REQUIRE_TTY" ] || PROTECTED_REQUIRE_TTY="false"
+ACK_ENV_VAR="$(get_policy ack-env-var)"
+if ! printf '%s' "$ACK_ENV_VAR" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$'; then
+  ACK_ENV_VAR="MAIN_CHECKLIST_ACK"
+fi
+eval "ACK=\\${{${{ACK_ENV_VAR}}:-}}"
+
+CAN_USE_AGENT_ACK="$ALLOW_AGENT_ACK"
+if [ "$PROTECTED_REQUIRE_TTY" = "true" ] && [ -n "$PROTECTED_HITS" ]; then
+  CAN_USE_AGENT_ACK="false"
+fi
+
 TARGET_TREE_FULL="$(git rev-parse --verify -q "${{TARGET_OID}}^{{tree}}" 2>/dev/null || printf '%s' "$TARGET_OID")"
 TARGET_TREE="$(printf '%s' "$TARGET_TREE_FULL" | cut -c1-12)"
 
 # 3. 非交互代理两步自检放行（绑定目标代码树快照哈希）
-ACK="${{MAIN_CHECKLIST_ACK:-}}"
-if [ -n "$ACK" ] && {{ [ "$ACK" = "$TARGET_TREE" ] || [ "$ACK" = "$TARGET_TREE_FULL" ]; }}; then
+if [ "$CAN_USE_AGENT_ACK" = "true" ] && [ -n "$ACK" ] && {{ [ "$ACK" = "$TARGET_TREE" ] || [ "$ACK" = "$TARGET_TREE_FULL" ]; }}; then
   if [ -n "$PROTECTED_HITS" ]; then
     echo "[重要提醒] 本次放行包含受保护核心文件: ${{PROTECTED_HITS}}" >&2
   fi
@@ -176,11 +214,17 @@ if [ -n "$CHECKLIST_TEXT" ]; then
 fi
 
 if ! (exec </dev/tty >/dev/tty) 2>/dev/null; then
-  cat >&2 <<EOF
+  if [ "$CAN_USE_AGENT_ACK" = "true" ]; then
+    cat >&2 <<EOF
 错误：非交互式终端，已中止更新 ${{TARGET_REF}}。
 若由代理自检后提交，请先审阅本次 Diff 并逐项核对以上清单（并在回复中说明核对结果），全部满足后设置环境变量重试：
-  MAIN_CHECKLIST_ACK=${{TARGET_TREE}}
+  ${{ACK_ENV_VAR}}=${{TARGET_TREE}}
 EOF
+  elif [ "$PROTECTED_REQUIRE_TTY" = "true" ] && [ -n "$PROTECTED_HITS" ]; then
+    echo "错误：本次改动触及受保护核心文件（${{PROTECTED_HITS}}），已配置须在交互式终端人工确认后才能更新 ${{TARGET_REF}}。" >&2
+  else
+    echo "错误：已禁用非交互确认，须在交互式终端人工确认后才能更新 ${{TARGET_REF}}。" >&2
+  fi
   exit 1
 fi
 

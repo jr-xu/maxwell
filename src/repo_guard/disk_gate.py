@@ -8,7 +8,7 @@ import shutil
 import stat
 import subprocess
 
-from repo_guard.config import DiskConfig
+from repo_guard.config import DiskConfig, match_glob_path
 
 
 _MIB = 1024 * 1024
@@ -90,7 +90,11 @@ def _find_git_garbage(root: Path) -> list[str]:
     return sorted(garbage)
 
 
-def _find_large_tracked_files(root: Path, limit_bytes: int) -> list[dict[str, object]]:
+def _find_large_tracked_files(
+    root: Path,
+    limit_bytes: int,
+    ignore_patterns: tuple[str, ...],
+) -> list[dict[str, object]]:
     if not (root / ".git").exists():
         return []
     completed = subprocess.run(
@@ -105,6 +109,8 @@ def _find_large_tracked_files(root: Path, limit_bytes: int) -> list[dict[str, ob
         if not raw:
             continue
         rel = raw.decode("utf-8", errors="replace")
+        if any(match_glob_path(rel, pat) for pat in ignore_patterns):
+            continue
         path = root / rel
         if path.is_file() and not path.is_symlink():
             size = path.stat().st_size
@@ -159,21 +165,34 @@ def prune_ephemeral(root: Path, config: DiskConfig) -> list[str]:
 def check_disk(root: Path, config: DiskConfig) -> dict[str, object]:
     """Inspect build directory, budgets, caches, Git temp objects, and tracked file sizes."""
     resolved = Path(root).resolve()
-    if not config.enabled:
+    effective_mode = "off" if not config.enabled else config.mode
+    if effective_mode == "off":
         return {
             "gate": "disk",
+            "mode": "off",
             "skipped": True,
             "reason": "disabled by config",
             "warnings": 0,
+            "blocking_warnings": 0,
+            "baselined_warnings": 0,
             "info": 0,
             "checks": [],
             "metrics": {},
         }
 
+    is_blocking = effective_mode == "strict"
     checks: list[dict[str, object]] = []
 
     def report(rule: str, level: str, target: str, message: str) -> None:
-        checks.append({"gate": "disk", "rule": rule, "level": level, "target": target, "message": message})
+        checks.append({
+            "gate": "disk",
+            "rule": rule,
+            "level": level,
+            "blocking": is_blocking if level == "warning" else False,
+            "target": target,
+            "fingerprint": f"disk|{rule}|{target}",
+            "message": message,
+        })
 
     build_dir = resolved / config.build_dir
     _, build_bytes, _ = _scan_dir_stats(build_dir)
@@ -227,7 +246,11 @@ def check_disk(root: Path, config: DiskConfig) -> dict[str, object]:
     for rel in git_garbage:
         report("git_garbage", "warning", rel, "Orphaned Git temp object; run 'git gc --prune=now'")
 
-    large_tracked = _find_large_tracked_files(resolved, int(config.max_tracked_file_kb * _KIB))
+    large_tracked = _find_large_tracked_files(
+        resolved,
+        int(config.max_tracked_file_kb * _KIB),
+        config.ignore_large_files,
+    )
     for item in large_tracked:
         report(
             "large_tracked_file",
@@ -237,11 +260,15 @@ def check_disk(root: Path, config: DiskConfig) -> dict[str, object]:
         )
 
     warnings = sum(1 for item in checks if item["level"] == "warning")
+    blocking = sum(1 for item in checks if item["level"] == "warning" and item["blocking"])
     info_count = len(checks) - warnings
     return {
         "gate": "disk",
+        "mode": effective_mode,
         "skipped": False,
         "warnings": warnings,
+        "blocking_warnings": blocking,
+        "baselined_warnings": 0,
         "info": info_count,
         "checks": checks,
         "metrics": {

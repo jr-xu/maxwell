@@ -66,3 +66,66 @@ def test_load_config_rejects_invalid_types(tmp_path: Path) -> None:
     (tmp_path / "repo_guard.toml").write_text('[code]\nmax_cc = "bad"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="max_cc"):
         load_config(tmp_path)
+
+
+def test_load_config_new_options_and_validation(tmp_path: Path) -> None:
+    (tmp_path / "repo_guard.toml").write_text(
+        """
+[docs]
+mode = "warn"
+ignore_files = ["docs/legacy/**"]
+
+[code]
+mode = "strict"
+warn_rules = ["complexity"]
+max_file_lines = 400
+ignore_files = ["vendor/**"]
+
+[code.rule_ignores]
+dead_code = ["legacy/**"]
+
+[disk]
+mode = "off"
+ignore_large_files = ["assets/*.png"]
+
+[baseline]
+file = ".guard-baseline.json"
+
+[[custom_checks]]
+name = "smoke"
+command = ["python", "-V"]
+mode = "warn"
+cwd = "."
+timeout_sec = 30
+
+[main_gate]
+enabled = true
+require_checklist = false
+allow_agent_ack = false
+protected_files_require_tty = true
+ack_env_var = "MY_ACK"
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.docs.mode == "warn"
+    assert cfg.docs.ignore_files == ("docs/legacy/**",)
+    assert cfg.code.warn_rules == ("complexity",)
+    assert cfg.code.max_file_lines == 400
+    assert cfg.code.rule_ignores == {"dead_code": ("legacy/**",)}
+    assert cfg.disk.mode == "off" and cfg.disk.enabled is False
+    assert cfg.disk.ignore_large_files == ("assets/*.png",)
+    assert cfg.baseline.file == ".guard-baseline.json"
+    assert len(cfg.custom_checks) == 1 and cfg.custom_checks[0].name == "smoke"
+    assert cfg.main_gate.require_checklist is False
+    assert cfg.main_gate.allow_agent_ack is False
+    assert cfg.main_gate.protected_files_require_tty is True
+    assert cfg.main_gate.ack_env_var == "MY_ACK"
+
+    (tmp_path / "repo_guard.toml").write_text('[docs]\nmode = "bogus"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="mode"):
+        load_config(tmp_path)
+
+    (tmp_path / "repo_guard.toml").write_text('[main_gate]\nack_env_var = "BAD-VAR"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="ack_env_var"):
+        load_config(tmp_path)

@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
+
+VALID_PRESETS = ("strict", "ratchet", "minimal")
+
 
 def render_agents_md() -> str:
     return """# 项目协作规则
@@ -39,7 +44,70 @@ def render_architecture_md() -> str:
 """
 
 
-def render_config_toml(*, has_python_src: bool, flat_layout: bool = False) -> str:
+def _toml_list(items: list[str] | tuple[str, ...]) -> str:
+    return "[" + ", ".join(json.dumps(item, ensure_ascii=False) for item in items) + "]"
+
+
+def render_config_toml(
+    *,
+    has_python_src: bool,
+    flat_layout: bool = False,
+    preset: str = "strict",
+    detected_protected: tuple[str, ...] | None = None,
+) -> str:
+    if preset not in VALID_PRESETS:
+        raise ValueError(f"Unsupported preset: {preset!r} (expected one of {VALID_PRESETS})")
+
+    protected = list(
+        detected_protected
+        if detected_protected is not None
+        else ("AGENTS.md", "doc/ARCHITECTURE.md", "pyproject.toml", "repo_guard.toml")
+    )
+    baseline_block = ""
+    if preset == "ratchet":
+        baseline_block = '\n[baseline]\nfile = ".repo_guard_baseline.json"\n'
+
+    if preset == "minimal":
+        return f"""[docs]
+mode = "strict"
+allowed_md = [
+    "AGENTS.md",
+    "README.md",
+    "doc/*.md",
+]
+check_links = true
+check_local_paths = true
+ignore_gitignored = true
+
+[docs.line_limits]
+"AGENTS.md" = 55
+"README.md" = 80
+"doc/ARCHITECTURE.md" = 60
+
+[code]
+mode = "off"
+source_roots = []
+
+[disk]
+mode = "strict"
+build_dir = ".build"
+allowed_build_entries = ["pytest-cache", "pytest-temp"]
+build_limit_mb = 1024.0
+pycache_roots = []
+ephemeral_root_dirs = [".pytest_cache", ".tmp"]
+check_git_garbage = true
+max_tracked_file_kb = 1024.0
+
+[main_gate]
+enabled = true
+branches = ["main"]
+protected_files = {_toml_list(protected)}
+require_checklist = true
+allow_agent_ack = true
+protected_files_require_tty = false
+ack_env_var = "MAIN_CHECKLIST_ACK"
+"""
+
     if has_python_src and flat_layout:
         source_roots = '["."]'
         skip_block = (
@@ -52,7 +120,10 @@ def render_config_toml(*, has_python_src: bool, flat_layout: bool = False) -> st
     else:
         source_roots = "[]"
         skip_block = ""
+
+    code_mode = "strict" if has_python_src else "off"
     return f"""[docs]
+mode = "strict"
 allowed_md = [
     "AGENTS.md",
     "README.md",
@@ -64,6 +135,7 @@ allowed_md = [
 check_links = true
 check_local_paths = true
 ignore_gitignored = true
+ignore_files = []
 
 [docs.line_limits]
 "AGENTS.md" = 55
@@ -71,17 +143,23 @@ ignore_gitignored = true
 "doc/ARCHITECTURE.md" = 60
 
 [code]
-enabled = {"true" if has_python_src else "false"}
+mode = "{code_mode}"
 source_roots = {source_roots}
 extra_reference_roots = ["tests", "scripts"]
+warn_rules = []
 max_cc = 35
 max_func_lines = 120
+max_file_lines = 0
 forbidden_tokens = []
-duplicate_helpers = []{skip_block}
+duplicate_helpers = []
+ignore_files = []{skip_block}
 
 [code.dag]
 
+[code.rule_ignores]
+
 [disk]
+mode = "strict"
 build_dir = ".build"
 allowed_build_entries = ["pytest-cache", "pytest-temp", "acceptance-data"]
 build_limit_mb = 1024.0
@@ -89,13 +167,14 @@ pycache_roots = ["src", "tests", "scripts"]
 ephemeral_root_dirs = [".pytest_cache", ".tmp"]
 check_git_garbage = true
 max_tracked_file_kb = 1024.0
-
+ignore_large_files = []
+{baseline_block}
 [main_gate]
+enabled = true
 branches = ["main"]
-protected_files = [
-    "AGENTS.md",
-    "doc/ARCHITECTURE.md",
-    "pyproject.toml",
-    "repo_guard.toml",
-]
+protected_files = {_toml_list(protected)}
+require_checklist = true
+allow_agent_ack = true
+protected_files_require_tty = false
+ack_env_var = "MAIN_CHECKLIST_ACK"
 """

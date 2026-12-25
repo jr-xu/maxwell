@@ -50,3 +50,22 @@ def test_detects_large_tracked_file_and_git_garbage(tmp_path: Path) -> None:
     rules = {(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"}
     assert ("large_tracked_file", "big.bin") in rules
     assert ("git_garbage", ".git/objects/ab/tmp_obj_123") in rules
+
+
+def test_disk_warn_mode_and_ignore_large_files(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "t@e"], cwd=tmp_path, check=True)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "ok.bin").write_bytes(b"a" * 2048)
+    (tmp_path / "new.bin").write_bytes(b"b" * 2048)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "files"], cwd=tmp_path, check=True, capture_output=True)
+
+    res = check_disk(
+        tmp_path,
+        DiskConfig(mode="warn", max_tracked_file_kb=1.0, ignore_large_files=("assets/**",)),
+    )
+    assert res["warnings"] == 1
+    assert res["blocking_warnings"] == 0
+    assert res["checks"][0]["target"] == "new.bin"

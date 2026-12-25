@@ -98,3 +98,14 @@ def test_skips_gitignored_markdown_files(tmp_path: Path) -> None:
     res = check_docs(tmp_path, DocsConfig(line_limits={}))
     warns = {(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"}
     assert warns == {("unexpected_md", "PLAN.md")}
+
+
+def test_doc_warn_mode_and_ignore_files(tmp_path: Path) -> None:
+    _put(tmp_path, "docs/legacy/old.md", "# old\n")
+    _put(tmp_path, "NOTES.md", "# note\n")
+    cfg = DocsConfig(mode="warn", ignore_files=("docs/legacy/**",), line_limits={})
+    res = check_docs(tmp_path, cfg)
+    assert res["warnings"] == 1
+    assert res["blocking_warnings"] == 0
+    assert res["checks"][0]["target"] == "NOTES.md"
+    assert res["checks"][0]["blocking"] is False

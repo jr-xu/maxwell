@@ -179,3 +179,63 @@ def test_hook_works_on_non_python_repo(tmp_path: Path) -> None:
     assert m is not None
     r2 = _run_git(repo, "commit", "-m", "bump js", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)})
     assert r2.returncode == 0, r2.stdout + r2.stderr
+
+
+def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
+    repo = tmp_path / "policy"
+    _bootstrap_repo(repo, python_repo=False)
+    shim = _make_runner_shim(tmp_path)
+    base_env = {"REPO_GUARD_BIN": str(shim)}
+
+    def write_policy(extra: str) -> None:
+        (repo / "repo_guard.toml").write_text(
+            '[docs]\nallowed_md = ["AGENTS.md", "README.md", "doc/*.md"]\n'
+            '[code]\nmode = "off"\n'
+            f'[main_gate]\n{extra}\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    # 1. enabled = false -> bypasses hook cleanly
+    write_policy("enabled = false")
+    (repo / "a.txt").write_text("1\n", encoding="utf-8")
+    _run_git(repo, "add", "a.txt")
+    assert _run_git(repo, "commit", "-m", "disabled", extra_env=base_env).returncode == 0
+
+    # 2. require_checklist = false -> runs gates but skips checklist prompt
+    write_policy("enabled = true\nrequire_checklist = false")
+    (repo / "b.txt").write_text("2\n", encoding="utf-8")
+    _run_git(repo, "add", "b.txt")
+    assert _run_git(repo, "commit", "-m", "no-checklist", extra_env=base_env).returncode == 0
+
+    # 3. custom ack_env_var
+    write_policy('enabled = true\nrequire_checklist = true\nallow_agent_ack = true\nack_env_var = "CUSTOM_ACK"')
+    (repo / "c.txt").write_text("3\n", encoding="utf-8")
+    _run_git(repo, "add", "c.txt")
+    r3 = _run_git(repo, "commit", "-m", "custom-ack", extra_env=base_env)
+    comb3 = r3.stdout + "\n" + r3.stderr
+    assert r3.returncode != 0
+    m = re.search(r"CUSTOM_ACK=([0-9a-f]{12})", comb3)
+    assert m is not None
+    assert _run_git(repo, "commit", "-m", "custom-ack", extra_env={**base_env, "CUSTOM_ACK": m.group(1)}).returncode == 0
+
+    # 4. allow_agent_ack = false -> rejects even matching tree hash in non-interactive env
+    write_policy("enabled = true\nrequire_checklist = true\nallow_agent_ack = false")
+    (repo / "d.txt").write_text("4\n", encoding="utf-8")
+    _run_git(repo, "add", "d.txt")
+    r4 = _run_git(repo, "commit", "-m", "no-ack", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)})
+    assert r4.returncode != 0
+    assert "已禁用非交互确认" in (r4.stdout + "\n" + r4.stderr)
+
+    # 5. protected_files_require_tty = true -> normal file allows ack, protected file requires tty
+    write_policy(
+        'enabled = true\nrequire_checklist = true\nallow_agent_ack = true\n'
+        'protected_files_require_tty = true\nprotected_files = ["AGENTS.md"]'
+    )
+    (repo / "AGENTS.md").write_text("# Modified\n", encoding="utf-8")
+    _run_git(repo, "add", "AGENTS.md")
+    r5 = _run_git(repo, "commit", "-m", "protected-tty", extra_env=base_env)
+    comb5 = r5.stdout + "\n" + r5.stderr
+    assert r5.returncode != 0
+    assert "须在交互式终端人工确认" in comb5
+    assert "MAIN_CHECKLIST_ACK=" not in comb5

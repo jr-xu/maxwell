@@ -110,3 +110,24 @@ def test_dead_code_imports_and_private_functions(tmp_path: Path) -> None:
         ("src/pkg/mod.py", "_dead_rec"),
     }
     assert res["warnings"] == 5
+
+
+def test_warn_rules_ignores_and_max_file_lines(tmp_path: Path) -> None:
+    _write(tmp_path, "src/vendor/big.py", "import os\n" + "X = 1\n" * 20)
+    _write(tmp_path, "src/legacy/unused.py", "import json\n")
+    _write(tmp_path, "src/app/main.py", "import sys\n" + "Y = 1\n" * 12)
+    cfg = CodeConfig(
+        mode="strict",
+        warn_rules=("file_lines",),
+        max_file_lines=10,
+        ignore_files=("src/vendor/**",),
+        rule_ignores={"dead_code": ("src/legacy/**",)},
+    )
+    res = check_code(tmp_path, cfg)
+    by_rule = {(c["rule"], c["blocking"], c["fingerprint"]) for c in res["checks"]}
+    assert by_rule == {
+        ("dead_code", True, "code|dead_code|import|src/app/main.py|sys"),
+        ("file_lines", False, "code|file_lines|src/app/main.py"),
+    }
+    assert res["warnings"] == 2
+    assert res["blocking_warnings"] == 1

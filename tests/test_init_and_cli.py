@@ -86,3 +86,34 @@ def test_init_flat_layout_python_repo(tmp_path: Path, capsys) -> None:
     assert code_gate["skipped"] is False
     assert code_gate["metrics"]["file_count"] == 2
     assert payload["warnings"] == 0
+
+
+def test_init_preset_ratchet_and_minimal(tmp_path: Path, capsys) -> None:
+    brown = tmp_path / "brown"
+    brown.mkdir()
+    _init_git(brown)
+    (brown / "docs").mkdir()
+    (brown / "docs" / "architecture.md").write_text("# Existing arch\n", encoding="utf-8")
+    (brown / "PLAN.md").write_text("# Legacy plan\n", encoding="utf-8")
+    (brown / "README.md").write_text("# Legacy readme\n", encoding="utf-8")
+
+    assert main(["init", str(brown), "--preset", "ratchet", "--no-hook"]) == 0
+    assert (brown / ".repo_guard_baseline.json").is_file()
+    assert not (brown / "doc" / "ARCHITECTURE.md").exists()
+    capsys.readouterr()
+    assert main(["check", str(brown), "--strict", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["blocking_warnings"] == 0
+    assert payload["baselined_warnings"] >= 2
+
+    mini = tmp_path / "mini"
+    mini.mkdir()
+    _init_git(mini)
+    (mini / "README.md").write_text("# Mini\n", encoding="utf-8")
+    assert main(["init", str(mini), "--preset", "minimal", "--no-hook"]) == 0
+    capsys.readouterr()
+    assert main(["check", str(mini), "--strict", "--json"]) == 0
+    mini_payload = json.loads(capsys.readouterr().out)
+    code_gate = next(g for g in mini_payload["gates"] if g["gate"] == "code")
+    assert code_gate["skipped"] is True
+    assert mini_payload["blocking_warnings"] == 0

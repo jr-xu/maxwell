@@ -237,6 +237,9 @@ class CodeConfig:
             raise ValueError(f"Expected 'code.max_func_lines' >= 0, got {self.max_func_lines}")
         if self.max_file_lines < 0:
             raise ValueError(f"Expected 'code.max_file_lines' >= 0, got {self.max_file_lines}")
+
+    @property
+    def enabled(self) -> bool:
         return self.mode != "off"
 
 

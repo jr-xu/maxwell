@@ -170,6 +170,8 @@ def test_dataclass_direct_validation() -> None:
     with pytest.raises(ValueError, match="ack_env_var"):
         MainGateConfig(ack_env_var="BAD-VAR")
 
+    assert CodeConfig(mode="strict").enabled is True
+    assert CodeConfig(mode="off").enabled is False
     assert CodeConfig(max_func_lines=0).max_func_lines == 0
     with pytest.raises(ValueError, match="max_cc"):
         CodeConfig(max_cc=0)

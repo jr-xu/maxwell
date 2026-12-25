@@ -1,0 +1,68 @@
+"""Tests for repo-guard init, check, prune, and idempotency."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+
+from repo_guard.cli import main
+
+
+def _init_git(root: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+
+
+def test_init_python_repo_and_idempotency(tmp_path: Path, capsys) -> None:
+    _init_git(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+    assert main(["init", str(tmp_path)]) == 0
+    assert (tmp_path / "repo_guard.toml").is_file()
+    assert (tmp_path / "AGENTS.md").is_file()
+    assert (tmp_path / "doc" / "ARCHITECTURE.md").is_file()
+    assert (tmp_path / ".git" / "hooks" / "reference-transaction").is_file()
+
+    (tmp_path / "AGENTS.md").write_text("# Custom\n", encoding="utf-8")
+    assert main(["init", str(tmp_path), "--no-hook"]) == 0
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == "# Custom\n"
+
+    assert main(["init", str(tmp_path), "--force", "--no-hook"]) == 0
+    assert "项目协作规则" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+
+    capsys.readouterr()
+    assert main(["check", str(tmp_path), "--strict", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["warnings"] == 0
+
+
+def test_init_non_python_repo_and_githooks_mode(tmp_path: Path, capsys) -> None:
+    _init_git(tmp_path)
+    (tmp_path / "index.js").write_text("console.log('hi');\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# JS Demo\n", encoding="utf-8")
+
+    assert main(["init", str(tmp_path), "--hooks-path", "githooks"]) == 0
+    assert (tmp_path / ".githooks" / "reference-transaction").is_file()
+    hooks_cfg = subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "--local", "--get", "core.hooksPath"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert hooks_cfg.stdout.strip() == ".githooks"
+
+    capsys.readouterr()
+    assert main(["check", str(tmp_path), "--strict", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    code_gate = next(g for g in payload["gates"] if g["gate"] == "code")
+    assert code_gate["skipped"] is True
+    assert payload["warnings"] == 0
+
+
+def test_prune_strict_cleans_ephemeral(tmp_path: Path) -> None:
+    (tmp_path / "src" / "__pycache__").mkdir(parents=True)
+    (tmp_path / ".pytest_cache").mkdir(parents=True)
+    assert main(["prune", str(tmp_path), "--strict"]) == 0
+    assert not (tmp_path / "src" / "__pycache__").exists()
+    assert not (tmp_path / ".pytest_cache").exists()

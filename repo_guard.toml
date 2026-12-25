@@ -1,0 +1,58 @@
+[docs]
+allowed_md = [
+    "AGENTS.md",
+    "README.md",
+    "doc/ARCHITECTURE.md",
+]
+check_links = true
+check_local_paths = true
+path_scan_extra = [
+    "pyproject.toml",
+    "repo_guard.toml",
+    "src/repo_guard/templates.py",
+]
+
+[docs.line_limits]
+"AGENTS.md" = 55
+"README.md" = 80
+"doc/ARCHITECTURE.md" = 60
+
+[code]
+source_roots = ["src"]
+extra_reference_roots = ["tests"]
+max_cc = 35
+max_func_lines = 120
+
+[code.dag]
+"repo_guard.config" = []
+"repo_guard.doc_gate" = ["repo_guard.config"]
+"repo_guard.code_gate" = ["repo_guard.config"]
+"repo_guard.disk_gate" = ["repo_guard.config"]
+"repo_guard.templates" = ["repo_guard.config"]
+"repo_guard.hook" = ["repo_guard.config"]
+"repo_guard.cli" = [
+    "repo_guard.config",
+    "repo_guard.doc_gate",
+    "repo_guard.code_gate",
+    "repo_guard.disk_gate",
+    "repo_guard.templates",
+    "repo_guard.hook",
+]
+
+[disk]
+build_dir = ".build"
+allowed_build_entries = ["pytest-cache", "pytest-temp"]
+build_limit_mb = 512.0
+pycache_roots = ["src", "tests"]
+ephemeral_root_dirs = [".pytest_cache", ".tmp"]
+check_git_garbage = true
+max_tracked_file_kb = 1024.0
+
+[main_gate]
+branches = ["main"]
+protected_files = [
+    "AGENTS.md",
+    "doc/ARCHITECTURE.md",
+    "pyproject.toml",
+    "repo_guard.toml",
+]

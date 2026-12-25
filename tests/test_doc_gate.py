@@ -1,0 +1,88 @@
+"""Tests for doc_gate whitelist, segment globbing, line limits, links, and local paths."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from repo_guard.config import DocsConfig
+from repo_guard.doc_gate import check_docs, match_md_pattern
+
+
+def _put(root: Path, rel: str, text: str = "") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def test_match_md_pattern_segment_semantics() -> None:
+    assert match_md_pattern(("doc", "ARCHITECTURE.md"), "doc/*.md")
+    assert not match_md_pattern(("doc", "nested", "x.md"), "doc/*.md")
+    assert match_md_pattern(("doc", "a", "b", "x.md"), "doc/**/*.md")
+    assert match_md_pattern(("doc", "x.md"), "doc/**/*.md")
+    assert match_md_pattern(("doc", "evidence", "exp1", "summary.md"), "doc/evidence/*/*.md")
+    assert not match_md_pattern(("doc", "evidence", "exp1", "sub", "deep.md"), "doc/evidence/*/*.md")
+
+
+def test_whitelist_and_skipped_dirs(tmp_path: Path) -> None:
+    for rel in (
+        "AGENTS.md",
+        "README.md",
+        "doc/ARCHITECTURE.md",
+        "doc/evidence/README.md",
+        "doc/evidence/exp1/summary.md",
+        ".pytest_cache/README.md",
+        "node_modules/pkg/README.md",
+        "src/demo.egg-info/NOTES.md",
+    ):
+        _put(tmp_path, rel, "# ok\n")
+    for rel in ("PLAN.md", "doc/nested/x.md", "src/NOTES.md", "doc/evidence/loose.md"):
+        _put(tmp_path, rel, "# bad\n")
+
+    res = check_docs(tmp_path, DocsConfig())
+    warns = {(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"}
+    assert warns == {
+        ("unexpected_md", "PLAN.md"),
+        ("unexpected_md", "doc/nested/x.md"),
+        ("unexpected_md", "src/NOTES.md"),
+        ("unexpected_md", "doc/evidence/loose.md"),
+    }
+
+
+def test_line_limits_links_and_anchors(tmp_path: Path) -> None:
+    _put(tmp_path, "AGENTS.md", "line\n" * 6)
+    _put(
+        tmp_path,
+        "doc/ARCHITECTURE.md",
+        '## 接口 API！\n## 接口 API！\n<a id="custom"></a>\n',
+    )
+    _put(tmp_path, "doc/prd/a b.md", "## 章节\n")
+    _put(
+        tmp_path,
+        "README.md",
+        (
+            "# Start\n"
+            "[ok](#start) [h](doc/ARCHITECTURE.md#接口-api) "
+            "[dup](doc/ARCHITECTURE.md#接口-api-1) [id](doc/ARCHITECTURE.md#custom) "
+            "[sp](doc/prd/a%20b.md#%E7%AB%A0%E8%8A%82) [ext](https://example.org#x)\n"
+            "`[ignored](missing.md)`\n"
+            "~~~\n[ignored](missing.md)\n~~~\n"
+            "[bad](missing.md) [noanchor](doc/ARCHITECTURE.md#gone)\n"
+        ),
+    )
+    cfg = DocsConfig(line_limits={"AGENTS.md": 5, "README.md": 80, "doc/ARCHITECTURE.md": 60})
+    res = check_docs(tmp_path, cfg)
+    warns = [(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"]
+    assert ("entry_lines", "AGENTS.md") in warns
+    assert warns.count(("broken_link", "README.md")) == 2
+    assert len(warns) == 3
+
+
+def test_local_path_detection(tmp_path: Path) -> None:
+    drive = "Z" + ":"
+    users = "/" + "Users" + "/"
+    _put(tmp_path, "README.md", f"`{drive}\\work`\n[web](https://example.org{users}a)\n")
+    _put(tmp_path, "cfg.toml", f'path = "{drive}/secret"\n')
+    cfg = DocsConfig(path_scan_extra=("cfg.toml",), line_limits={})
+    res = check_docs(tmp_path, cfg)
+    warns = [(c["rule"], c["target"]) for c in res["checks"] if c["level"] == "warning"]
+    assert warns == [("local_path", "README.md"), ("local_path", "cfg.toml")]

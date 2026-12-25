@@ -264,7 +264,8 @@ def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
     write_policy("enabled = true\nrequire_checklist = true\nallow_agent_ack = false")
     (repo / "d.txt").write_text("4\n", encoding="utf-8")
     _run_git(repo, "add", "d.txt")
-    r4 = _run_git(repo, "commit", "-m", "no-ack", extra_env={**base_env, "MAIN_CHECKLIST_ACK": m.group(1)})
+    valid_d_tree = _run_git(repo, "write-tree").stdout.strip()[:12]
+    r4 = _run_git(repo, "commit", "-m", "no-ack", extra_env={**base_env, "MAIN_CHECKLIST_ACK": valid_d_tree})
     assert r4.returncode != 0
     assert "non-interactive ack is disabled" in (r4.stdout + "\n" + r4.stderr)
 
@@ -274,11 +275,65 @@ def test_hook_main_gate_policy_toggles(tmp_path: Path) -> None:
     )
     (repo / "AGENTS.md").write_text("# Modified\n", encoding="utf-8")
     _run_git(repo, "add", "AGENTS.md")
-    r5 = _run_git(repo, "commit", "-m", "protected-tty", extra_env=base_env)
+    valid_agents_tree = _run_git(repo, "write-tree").stdout.strip()[:12]
+    r5 = _run_git(repo, "commit", "-m", "protected-tty", extra_env={**base_env, "MAIN_CHECKLIST_ACK": valid_agents_tree})
     comb5 = r5.stdout + "\n" + r5.stderr
     assert r5.returncode != 0
     assert "interactive terminal confirmation is required" in comb5
     assert "MAIN_CHECKLIST_ACK=" not in comb5
+
+
+def test_hook_blocks_rename_bypass_symref_case_alias_and_runs_githooks(tmp_path: Path) -> None:
+    repo = tmp_path / "bypasses"
+    _bootstrap_repo(repo, python_repo=False)
+    shim = _make_runner_shim(tmp_path)
+    base_env = {"MAXWELL_BIN": str(shim)}
+
+    # Install githooks from a subdirectory -> must land at repo toplevel and fire on commit
+    sub = repo / "nested" / "dir"
+    sub.mkdir(parents=True)
+    assert main(["install-hook", str(sub), "--hooks-path", "githooks"]) == 0
+    assert (repo / ".githooks" / "reference-transaction").is_file()
+    assert not (sub / ".githooks").exists()
+
+    (repo / "maxwell.toml").write_text(
+        '[docs]\nallowed_md = ["AGENTS.md", "AGENTS.md.bak", "README.md", "doc/*.md"]\n'
+        '[code]\nmode = "off"\n'
+        '[main_gate]\nbranches = ["main"]\nprotected_files = ["AGENTS.md"]\n'
+        'protected_files_require_tty = true\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    _run_git(repo, "add", "maxwell.toml")
+    cfg_tree = _run_git(repo, "write-tree").stdout.strip()[:12]
+    assert _run_git(repo, "commit", "-m", "cfg", extra_env={**base_env, "MAIN_CHECKLIST_ACK": cfg_tree}).returncode == 0
+
+    # Rename bypass: git mv AGENTS.md AGENTS.md.bak must still trigger protected_files_require_tty
+    _run_git(repo, "mv", "AGENTS.md", "AGENTS.md.bak")
+    mv_tree = _run_git(repo, "write-tree").stdout.strip()[:12]
+    r_mv = _run_git(repo, "commit", "-m", "rename agents", extra_env={**base_env, "MAIN_CHECKLIST_ACK": mv_tree})
+    comb_mv = r_mv.stdout + "\n" + r_mv.stderr
+    assert r_mv.returncode != 0
+    assert "AGENTS.md" in comb_mv
+    assert "interactive terminal confirmation is required" in comb_mv
+
+    # Symbolic-ref bypass must fail closed
+    r_sym = _run_git(repo, "symbolic-ref", "refs/heads/main", "refs/heads/dev", extra_env=base_env)
+    assert r_sym.returncode != 0
+    assert "symbolic-ref update on protected branch" in (r_sym.stdout + "\n" + r_sym.stderr)
+
+    # Case-insensitive loose-ref alias bypass when core.ignorecase=true
+    _run_git(repo, "config", "--local", "core.ignorecase", "true")
+    dev_oid = _run_git(repo, "rev-parse", "refs/heads/dev").stdout.strip()
+    _run_git(repo, "checkout", "dev")
+    (repo / "extra.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "extra.txt")
+    assert _run_git(repo, "commit", "-m", "dev extra", extra_env=base_env).returncode == 0
+    new_dev = _run_git(repo, "rev-parse", "refs/heads/dev").stdout.strip()
+    assert new_dev != dev_oid
+    r_case = _run_git(repo, "update-ref", "refs/heads/MAIN", new_dev, extra_env=base_env)
+    assert r_case.returncode != 0
+    assert "MAIN" in (r_case.stdout + "\n" + r_case.stderr)
 
 
 def test_hook_detects_non_ascii_protected_file(tmp_path: Path) -> None:

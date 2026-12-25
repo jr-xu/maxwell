@@ -112,3 +112,33 @@ def test_custom_checks_modes_and_errors(tmp_path: Path) -> None:
     assert by_name["bad_cwd"]["blocking"] is True
     assert res["warnings"] == 4
     assert res["blocking_warnings"] == 3
+
+
+def test_baseline_partial_only_preserves_other_gates_and_custom_cmd_oserror(tmp_path: Path) -> None:
+    (tmp_path / "maxwell.toml").write_text(
+        '[baseline]\nfile = ".maxwell_baseline.json"\n[docs]\nline_limits = {}\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("import json\n", encoding="utf-8")
+    (tmp_path / "PLAN.md").write_text("# legacy\n", encoding="utf-8")
+
+    assert main(["baseline", str(tmp_path)]) == 0
+    assert main(["baseline", str(tmp_path), "--only", "code"]) == 0
+    saved = json.loads((tmp_path / ".maxwell_baseline.json").read_text(encoding="utf-8"))
+    assert "doc|unexpected_md|PLAN.md" in saved["counts"]
+    assert "code|dead_code|import|src/a.py|json" in saved["counts"]
+    assert main(["baseline", str(tmp_path), "--only", ""]) == 2
+    assert main(["check", str(tmp_path), "--only", "", "--strict"]) == 2
+
+    non_exec = tmp_path / "not_exec.md"
+    non_exec.write_text("# hi\n", encoding="utf-8")
+    extra_checks = [CustomCheckConfig(name="not_exec", command=(str(non_exec),), mode="strict")]
+    if sys.platform == "win32":
+        shim = tmp_path / "win_ok.cmd"
+        shim.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+        extra_checks.append(CustomCheckConfig(name="win_cmd", command=(str(shim),), mode="strict"))
+    custom_res = check_custom(tmp_path, tuple(extra_checks))
+    names = {c["rule"] for c in custom_res["checks"]}
+    assert "not_exec" in names
+    assert "win_cmd" not in names

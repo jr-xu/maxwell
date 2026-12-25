@@ -26,3 +26,24 @@ jobs:
         run: python -B -m pytest -q -o cache_dir=.build/pytest-cache
       - name: Run strict self-check
         run: maxwell check --strict
+
+  package:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check dist/*
+      - name: Smoke-test installed wheel outside source tree
+        run: |
+          python -m venv "${RUNNER_TEMP}/mw-whl-venv"
+          "${RUNNER_TEMP}/mw-whl-venv/bin/python" -m pip install dist/*.whl
+          "${RUNNER_TEMP}/mw-whl-venv/bin/maxwell" --version
+          "${RUNNER_TEMP}/mw-whl-venv/bin/maxwell" check --strict

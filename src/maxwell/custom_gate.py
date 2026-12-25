@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import subprocess
 
 from maxwell.config import CustomCheckConfig
@@ -28,13 +29,29 @@ def _warning(cfg: CustomCheckConfig, message: str) -> dict[str, object]:
     }
 
 
+def _resolve_command(command: tuple[str, ...], workdir: Path) -> list[str]:
+    cmd = list(command)
+    exe = cmd[0]
+    if "/" in exe or "\\" in exe:
+        candidate = Path(exe) if Path(exe).is_absolute() else workdir / exe
+        found = shutil.which(str(candidate))
+        if found:
+            cmd[0] = found
+        return cmd
+    found = shutil.which(exe)
+    if found:
+        cmd[0] = found
+    return cmd
+
+
 def _run_one(resolved: Path, cfg: CustomCheckConfig) -> dict[str, object] | None:
     workdir = (resolved / cfg.cwd).resolve()
     if not workdir.is_relative_to(resolved) or not workdir.is_dir():
         return _warning(cfg, f"Invalid cwd '{cfg.cwd}' (must stay inside repository root)")
+    cmd = _resolve_command(cfg.command, workdir)
     try:
         completed = subprocess.run(
-            list(cfg.command),
+            cmd,
             cwd=workdir,
             capture_output=True,
             encoding="utf-8",
@@ -45,7 +62,9 @@ def _run_one(resolved: Path, cfg: CustomCheckConfig) -> dict[str, object] | None
     except FileNotFoundError:
         return _warning(cfg, f"Command not found: {cfg.command[0]}")
     except subprocess.TimeoutExpired:
-        return _warning(cfg, f"Command timed out after {cfg.timeout_sec:.0f}s")
+        return _warning(cfg, f"Command timed out after {cfg.timeout_sec:g}s")
+    except OSError as exc:
+        return _warning(cfg, f"Failed to execute '{cfg.command[0]}': {exc}")
     if completed.returncode == 0:
         return None
     tail = _last_output_line(completed.stdout, completed.stderr)

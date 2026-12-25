@@ -1,12 +1,12 @@
 # maxwell
 
-[中文文档](README.zh-CN.md) | [Architecture](doc/ARCHITECTURE.md)
+[中文文档](https://github.com/jr-xu/maxwell/blob/main/README.zh-CN.md) | [Architecture](https://github.com/jr-xu/maxwell/blob/main/doc/ARCHITECTURE.md)
 
 Zero-dependency anti-entropy guardrails for repositories (Python 3.11+ standard library only; distributed as `maxwell-demon`, providing the `maxwell` CLI). Configure all four layers declaratively via `maxwell.toml`:
 
 - **Doc gate**: repo-wide Markdown segment-glob whitelist, `.gitignore` skip, `ignore_files`, line limits, relative link/anchor checks, and Windows/macOS/Linux local-path leak detection.
 - **Disk gate**: `.build/` whitelist and directory budgets, `__pycache__`, ephemeral root dirs, orphaned Git temp objects, tracked large-file detection (`ignore_large_files`), and junction-safe `prune`.
-- **Code gate**: Python AST checks (`syntax_error`, package/module `dag`, `cycles`, `tokens`, `duplicates`, `complexity`, `func_lines`, optional `file_lines`, `dead_code`); auto-skips on non-Python repos.
+- **Code gate**: Python AST checks (`dag`, `cycles`, `tokens`, `duplicates`, `complexity`, `func_lines`, optional `file_lines`, `dead_code`; `syntax_error` is always enabled); auto-skips on non-Python repos.
 - **Custom gate**: `[[custom_checks]]` wraps `ruff`, `eslint`, `tsc`, `pytest`, or any command.
 - **Baseline ratchet**: `maxwell baseline` freezes existing warnings as a multiset of line-shift-stable fingerprints so legacy repos adopt strict checks on day 1 and block only new regressions.
 - **Branch transaction hook**: a single fast POSIX `/bin/sh` `reference-transaction` hook guards every local update to configured branches (commit, amend, merge, FF, `--no-verify`, cherry-pick, revert, rebase, reset, `branch -f`), with human `/dev/tty` `[y/N]` and optional agent tree-hash ack.
@@ -81,4 +81,4 @@ The hook evaluates gates against the current working tree alongside the target c
 
 ## License
 
-Licensed under **MIT License (Excluding Anthropic)** — see [LICENSE](LICENSE).
+Licensed under **MIT License (Excluding Anthropic)** — see [LICENSE](https://github.com/jr-xu/maxwell/blob/main/LICENSE).

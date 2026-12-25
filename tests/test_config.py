@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import time
+
 import pytest
 
 from maxwell.config import (
     DEFAULT_CHECKLIST,
     CodeConfig,
     CustomCheckConfig,
+    DiskConfig,
     MainGateConfig,
     MaxwellConfig,
     load_config,
+    match_glob_path,
 )
 
 
@@ -186,3 +190,29 @@ def test_dataclass_direct_validation() -> None:
         CustomCheckConfig(name="ok", command=())
     with pytest.raises(ValueError, match="timeout_sec"):
         CustomCheckConfig(name="ok", command=("python",), timeout_sec=0)
+    with pytest.raises(ValueError, match="finite"):
+        CustomCheckConfig(name="ok", command=("python",), timeout_sec=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        DiskConfig(build_limit_mb=float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        DiskConfig(dir_budgets={"data": float("nan")})
+
+
+def test_missing_explicit_config_nan_toml_and_glob_perf(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="Config file not found"):
+        load_config(tmp_path, tmp_path / "missing.toml")
+
+    for bad_toml in (
+        "[disk]\nbuild_limit_mb = nan\n",
+        "[disk]\nmax_tracked_file_kb = inf\n",
+        "[disk.dir_budgets]\ndata = nan\n",
+    ):
+        (tmp_path / "maxwell.toml").write_text(bad_toml, encoding="utf-8")
+        with pytest.raises(ValueError, match="finite"):
+            load_config(tmp_path)
+
+    pat = "/".join(["**"] * 12) + "/end.md"
+    path = "/".join(["a"] * 20) + "/miss.md"
+    start = time.monotonic()
+    assert match_glob_path(path, pat) is False
+    assert (time.monotonic() - start) < 1.0

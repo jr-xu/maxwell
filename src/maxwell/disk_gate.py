@@ -11,13 +11,13 @@ from maxwell.config import DiskConfig, is_junction_path, match_glob_path, safe_r
 
 _MIB = 1024 * 1024
 _KIB = 1024
-_PYCACHE_SKIP_DIRS = frozenset({".git", ".venv", ".build", "node_modules", "dist", "build"})
+_PYCACHE_SKIP_DIRS = frozenset({".git", ".venv", "venv", "env", ".build", "node_modules", "dist", "build"})
 
 
 def _scan_dir_stats(path: Path) -> tuple[int, int, bool]:
-    if not path.exists():
+    if not path.exists() or path.is_symlink() or is_junction_path(path):
         return (0, 0, False)
-    if path.is_file() or path.is_symlink():
+    if path.is_file():
         try:
             return (1, path.lstat().st_size, False)
         except PermissionError:
@@ -129,10 +129,22 @@ def _find_large_tracked_files(
     return sorted(large, key=lambda item: (-int(item["bytes"]), str(item["path"])))
 
 
+def _has_link_component(root: Path, target: Path) -> bool:
+    norm = Path(os.path.normpath(target))
+    if not norm.is_relative_to(root):
+        return True
+    cursor = root
+    for part in norm.relative_to(root).parts:
+        cursor = cursor / part
+        if cursor.is_symlink() or is_junction_path(cursor):
+            return True
+    return False
+
+
 def _is_safe_delete_target(root: Path, target: Path) -> bool:
     if not target.exists() and not target.is_symlink():
         return False
-    if target.is_symlink() or is_junction_path(target):
+    if _has_link_component(root, target):
         return False
     resolved_target = target.resolve()
     return resolved_target.is_relative_to(root) and resolved_target != root
@@ -170,7 +182,7 @@ def _check_build_dir(resolved: Path, config: DiskConfig, report) -> tuple[int, l
     _, build_bytes, _ = _scan_dir_stats(build_dir)
     allowed_build = set(config.allowed_build_entries)
     stray_build: list[str] = []
-    if build_dir.is_dir():
+    if build_dir.is_dir() and not _has_link_component(resolved, build_dir):
         for entry in sorted(build_dir.iterdir()):
             if entry.name in allowed_build:
                 continue

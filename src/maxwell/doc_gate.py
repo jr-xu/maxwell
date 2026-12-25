@@ -73,25 +73,52 @@ def _iter_files(directory: Path, skip_fold: set[str]):
                 yield Path(entry.path)
 
 
+def _is_closing_fence(line: str, fence: str) -> bool:
+    closing = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", line)
+    return closing is not None and closing[1][0] == fence[0] and len(closing[1]) >= len(fence)
+
+
 def _iter_markdown_lines(lines: list[str]):
     fence = ""
     for number, line in enumerate(lines, 1):
         if fence:
-            stripped = line.strip()
-            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+            if _is_closing_fence(line, fence):
                 fence = ""
             continue
-        opening = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if opening:
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
             fence = opening[1]
         else:
             yield number, line
 
 
+def _strip_inline_code(line: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        ticks = line[i:j]
+        close_re = re.compile(r"(?<!`)" + re.escape(ticks) + r"(?!`)")
+        match = close_re.search(line, j)
+        if match is not None:
+            i = match.end()
+        else:
+            out.append(ticks)
+            i = j
+    return "".join(out)
+
+
 def _extract_anchors(lines: list[str]) -> set[str]:
     result: set[str] = set()
     for _, line in _iter_markdown_lines(lines):
-        result.update(_EXPLICIT_ANCHOR_RE.findall(re.sub(r"`[^`]*`", "", line)))
+        result.update(_EXPLICIT_ANCHOR_RE.findall(_strip_inline_code(line)))
         heading = re.match(r"^ {0,3}#{1,6}\s+(.+)", line)
         if not heading:
             continue
@@ -113,7 +140,7 @@ def _extract_anchors(lines: list[str]) -> set[str]:
 
 def _check_links(root: Path, source: Path, lines: list[str], skip_fold: set[str], get_anchors):
     for number, line in _iter_markdown_lines(lines):
-        for match in _LINK_RE.finditer(re.sub(r"`[^`]*`", "", line)):
+        for match in _LINK_RE.finditer(_strip_inline_code(line)):
             href = unescape(match[1] or match[2])
             if re.match(r"^(?:[a-zA-Z][\w+.-]*:|[/\\])", href):
                 continue

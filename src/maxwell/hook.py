@@ -6,14 +6,17 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 
 from maxwell.config import MainGateConfig
 
 
-def _branch_case_arms(branches: tuple[str, ...]) -> str:
+def _branch_case_arms(branches: tuple[str, ...], *, lower: bool = False) -> str:
     refs = [f"refs/heads/{name.removeprefix('refs/heads/')}" for name in branches if name.strip()]
     if not refs:
         refs = ["refs/heads/main"]
+    if lower:
+        refs = [ref.lower() for ref in refs]
     return "|".join(refs)
 
 
@@ -25,11 +28,31 @@ if [ "${1:-}" != "prepared" ]; then
   exit 0
 fi
 
+IGNORE_CASE="$(git config --bool core.ignorecase 2>/dev/null || echo false)"
 UPDATES=""
 while read -r OLD_OID NEW_OID REF_NAME || [ -n "${REF_NAME:-}" ]; do
   case "$REF_NAME" in
-    __BRANCH_PATTERN__) ;;
+    [rR][eE][fF][sS]/[hH][eE][aA][dD][sS]/*) ;;
     *) continue ;;
+  esac
+  if [ "$IGNORE_CASE" = "true" ]; then
+    MATCH_REF="$(printf '%s' "$REF_NAME" | tr '[:upper:]' '[:lower:]')"
+    case "$MATCH_REF" in
+      __BRANCH_PATTERN_LOWER__) ;;
+      *) continue ;;
+    esac
+  else
+    case "$REF_NAME" in
+      __BRANCH_PATTERN__) ;;
+      *) continue ;;
+    esac
+  fi
+  # Block symbolic-ref mutations targeting a protected branch.
+  case "$NEW_OID" in
+    ref:*)
+      echo "maxwell: error: symbolic-ref update on protected branch '$REF_NAME' ($NEW_OID) is blocked." >&2
+      exit 1
+      ;;
   esac
   # Skip all-zero new OID (ref deletion or loose-ref pruning by pack-refs/gc).
   case "$NEW_OID" in
@@ -144,7 +167,24 @@ esac
 
 def render_reference_transaction(config: MainGateConfig) -> str:
     """Render a POSIX ``/bin/sh`` hook guarding all configured branches atomically."""
-    return _HOOK_TEMPLATE.replace("__BRANCH_PATTERN__", _branch_case_arms(config.branches))
+    return (
+        _HOOK_TEMPLATE
+        .replace("__BRANCH_PATTERN_LOWER__", _branch_case_arms(config.branches, lower=True))
+        .replace("__BRANCH_PATTERN__", _branch_case_arms(config.branches))
+    )
+
+
+def _resolve_repo_toplevel(root: Path) -> Path:
+    completed = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise RuntimeError(f"Not inside a Git working tree: {root}")
+    return Path(completed.stdout.strip())
 
 
 def _resolve_common_git_dir(root: Path) -> Path:
@@ -165,12 +205,31 @@ def install_hook(root: Path, config: MainGateConfig, *, mode: str = "local") -> 
     resolved = Path(root).resolve()
     if mode == "local":
         hooks_dir = _resolve_common_git_dir(resolved) / "hooks"
-    elif mode == "githooks":
-        hooks_dir = resolved / ".githooks"
-        subprocess.run(
-            ["git", "-C", str(resolved), "config", "--local", "core.hooksPath", ".githooks"],
-            check=True,
+        cfg_hp = subprocess.run(
+            ["git", "-C", str(resolved), "config", "--get", "core.hooksPath"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         )
+        if cfg_hp.returncode == 0 and cfg_hp.stdout.strip():
+            print(
+                f"maxwell: warning: core.hooksPath is set to '{cfg_hp.stdout.strip()}'; "
+                "Git will ignore hooks in .git/hooks.",
+                file=sys.stderr,
+            )
+    elif mode == "githooks":
+        toplevel = _resolve_repo_toplevel(resolved)
+        hooks_dir = toplevel / ".githooks"
+        res = subprocess.run(
+            ["git", "-C", str(toplevel), "config", "--local", "core.hooksPath", ".githooks"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed to set core.hooksPath: {res.stderr.strip() or res.stdout.strip()}")
     else:
         raise ValueError(f"Unsupported hooks path mode: {mode!r} (expected 'local' or 'githooks')")
 

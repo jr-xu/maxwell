@@ -195,14 +195,23 @@ def _collect_all_exports(tree: ast.Module) -> set[str]:
     exports: set[str] = set()
     for stmt in tree.body:
         is_all = (
-            isinstance(stmt, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets)
-        ) or (
-            isinstance(stmt, ast.AugAssign)
-            and isinstance(stmt.target, ast.Name)
-            and stmt.target.id == "__all__"
+            (
+                isinstance(stmt, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets)
+            )
+            or (
+                isinstance(stmt, ast.AugAssign)
+                and isinstance(stmt.target, ast.Name)
+                and stmt.target.id == "__all__"
+            )
+            or (
+                isinstance(stmt, ast.AnnAssign)
+                and isinstance(stmt.target, ast.Name)
+                and stmt.target.id == "__all__"
+                and stmt.value is not None
+            )
         )
-        if not is_all:
+        if not is_all or stmt.value is None:
             continue
         for node in ast.walk(stmt.value):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -218,22 +227,48 @@ def _collect_string_idents(expr: ast.AST | None, out: set[str]) -> None:
             out.update(_IDENT_RE.findall(node.value))
 
 
+def _collect_type_param_idents(node: ast.AST, idents: set[str]) -> None:
+    for param in getattr(node, "type_params", ()):
+        _collect_string_idents(getattr(param, "bound", None), idents)
+        _collect_string_idents(getattr(param, "default_value", None), idents)
+
+
+def _collect_call_annotation_idents(node: ast.Call, idents: set[str]) -> None:
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
+    if name == "cast" and node.args:
+        _collect_string_idents(node.args[0], idents)
+    elif name in ("TypeVar", "ParamSpec", "TypeVarTuple"):
+        for arg in node.args[1:]:
+            _collect_string_idents(arg, idents)
+        for kw in node.keywords:
+            if kw.arg in ("bound", "default"):
+                _collect_string_idents(kw.value, idents)
+
+
 def _collect_annotation_idents(root_node: ast.AST) -> set[str]:
     idents: set[str] = set()
     for node in ast.walk(root_node):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _collect_type_param_idents(node, idents)
             _collect_string_idents(node.returns, idents)
             args = node.args
             for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
                 _collect_string_idents(arg.annotation, idents)
             _collect_string_idents(args.vararg.annotation if args.vararg else None, idents)
             _collect_string_idents(args.kwarg.annotation if args.kwarg else None, idents)
+        elif isinstance(node, ast.ClassDef):
+            _collect_type_param_idents(node, idents)
+            for base in node.bases:
+                if isinstance(base, ast.Subscript):
+                    _collect_string_idents(base.slice, idents)
         elif isinstance(node, ast.AnnAssign):
             _collect_string_idents(node.annotation, idents)
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            if (isinstance(func, ast.Name) and func.id == "cast") or (isinstance(func, ast.Attribute) and func.attr == "cast"):
-                _collect_string_idents(node.args[0], idents)
+        elif type(node).__name__ == "TypeAlias":
+            _collect_type_param_idents(node, idents)
+            _collect_string_idents(getattr(node, "value", None), idents)
+        elif isinstance(node, ast.Call):
+            _collect_call_annotation_idents(node, idents)
     return idents
 
 

@@ -15,7 +15,7 @@ from typing import Sequence
 from maxwell import __version__
 from maxwell.baseline import apply_baseline, extract_baseline_counts, load_baseline, save_baseline
 from maxwell.code_gate import check_code
-from maxwell.config import CONFIG_FILENAME, MaxwellConfig, load_config
+from maxwell.config import CONFIG_FILENAME, MaxwellConfig, is_junction_path, load_config
 from maxwell.custom_gate import check_custom
 from maxwell.disk_gate import check_disk, prune_ephemeral
 from maxwell.doc_gate import check_docs
@@ -32,30 +32,70 @@ from maxwell.templates import (
 DEFAULT_BASELINE_FILENAME = ".maxwell_baseline.json"
 _NON_PACKAGE_DIRS = frozenset({
     "tests", "scripts", "docs", "doc", "frontend", "data",
-    ".git", ".venv", ".build", "node_modules",
+    ".git", ".venv", "venv", "env", ".build", "node_modules",
+    "build", "dist", ".tox", ".nox", "__pycache__",
 })
 _CANDIDATE_PROTECTED = (
     "AGENTS.md",
     "CORE_PRINCIPLES.md",
     "doc/ARCHITECTURE.md",
     "docs/architecture.md",
+    "docs/ARCHITECTURE.md",
     "pyproject.toml",
     "maxwell.toml",
 )
 
 
+def _dir_has_py(base: Path) -> bool:
+    stack = [base]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    lowered = entry.name.casefold()
+                    if entry.is_dir(follow_symlinks=False):
+                        if lowered not in _NON_PACKAGE_DIRS and not is_junction_path(entry.path):
+                            stack.append(Path(entry.path))
+                    elif lowered.endswith(".py") and entry.is_file(follow_symlinks=False):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
 def _detect_python_layout(root: Path) -> tuple[bool, bool]:
     src_dir = root / "src"
-    if src_dir.is_dir() and any(src_dir.rglob("*.py")):
+    if src_dir.is_dir() and _dir_has_py(src_dir):
         return (True, False)
     for child in root.iterdir():
         if not child.is_dir() or child.name in _NON_PACKAGE_DIRS or child.name.startswith("."):
             continue
-        if any(child.rglob("*.py")):
+        if child.is_symlink() or is_junction_path(child):
+            continue
+        if _dir_has_py(child):
             return (True, True)
     if (root / "pyproject.toml").is_file():
         return (True, False)
     return (False, False)
+
+
+def _find_alt_arch_doc(root: Path) -> str | None:
+    for rel in ("docs/architecture.md", "docs/ARCHITECTURE.md"):
+        if (root / rel).is_file():
+            return rel
+    return None
+
+
+def _require_repo_dir(raw_path: str) -> Path:
+    root = Path(raw_path).resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"Repository path not found: {root}")
+    if not root.is_dir():
+        raise ValueError(f"Repository path is not a directory: {root}")
+    return root
 
 
 def _detect_protected_files(root: Path) -> tuple[str, ...]:
@@ -75,6 +115,8 @@ def _write_if_needed(path: Path, content: str, *, force: bool) -> str:
 def _parse_only(raw: str) -> set[str]:
     selected = {part.strip().lower() for part in raw.split(",") if part.strip()}
     valid = {"code", "doc", "disk", "custom"}
+    if not selected:
+        raise ValueError(f"--only must specify at least one gate; valid={sorted(valid)}")
     unknown = selected - valid
     if unknown:
         raise ValueError(f"Unknown gate(s): {sorted(unknown)}; valid={sorted(valid)}")
@@ -116,6 +158,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     root.mkdir(parents=True, exist_ok=True)
     has_py, flat_layout = _detect_python_layout(root)
     protected = _detect_protected_files(root) if args.preset == "ratchet" else None
+    alt_arch_doc = _find_alt_arch_doc(root) if args.preset == "ratchet" else None
     targets = [
         (
             root / CONFIG_FILENAME,
@@ -125,12 +168,12 @@ def _cmd_init(args: argparse.Namespace) -> int:
                 preset=args.preset,
                 lang=args.lang,
                 detected_protected=protected,
+                alt_arch_doc=alt_arch_doc,
             ),
         ),
         (root / "AGENTS.md", render_agents_md(args.lang)),
     ]
-    has_alt_arch = (root / "docs" / "architecture.md").is_file()
-    if args.preset != "ratchet" or not has_alt_arch or args.force:
+    if args.preset != "ratchet" or not alt_arch_doc or args.force:
         targets.append((root / "doc" / "ARCHITECTURE.md", render_architecture_md(args.lang)))
     for path, content in targets:
         print(f"[{_write_if_needed(path, content, force=args.force)}] {path.relative_to(root).as_posix()}")
@@ -141,9 +184,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if not baseline_path.exists() or args.force:
             counts = extract_baseline_counts(_run_gates(root, config, {"code", "doc", "disk", "custom"}))
             save_baseline(baseline_path, counts)
-            print(f"[baseline] {baseline_path.relative_to(root).as_posix()} (frozen={sum(counts.values())})")
+            rel_base = baseline_path.relative_to(root).as_posix() if baseline_path.is_relative_to(root) else str(baseline_path)
+            print(f"[baseline] {rel_base} (frozen={sum(counts.values())})")
         else:
-            print(f"[skipped] {baseline_path.relative_to(root).as_posix()}")
+            rel_base = baseline_path.relative_to(root).as_posix() if baseline_path.is_relative_to(root) else str(baseline_path)
+            print(f"[skipped] {rel_base}")
 
     if not args.no_hook:
         if (root / ".git").exists():
@@ -155,17 +200,23 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_install_hook(args: argparse.Namespace) -> int:
-    root = Path(args.path).resolve()
+    root = _require_repo_dir(args.path)
     config = load_config(root)
     print(f"[hook] {install_hook(root, config.main_gate, mode=args.hooks_path)}")
     return 0
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
-    root = Path(args.root or args.path).resolve()
+    root = _require_repo_dir(args.root or args.path)
     config = load_config(root, args.config)
+    selected = _parse_only(args.only)
     output = _resolve_baseline_path(root, config, args.output) or (root / DEFAULT_BASELINE_FILENAME)
-    counts = extract_baseline_counts(_run_gates(root, config, _parse_only(args.only)))
+    counts = extract_baseline_counts(_run_gates(root, config, selected))
+    if output.is_file() and len(selected) < 4:
+        existing = load_baseline(output)
+        for key, value in existing.items():
+            if key.split("|", 1)[0] not in selected:
+                counts[key] = value
     save_baseline(output, counts)
     rel = output.relative_to(root).as_posix() if output.is_relative_to(root) else str(output)
     print(f"[baseline] {rel} (frozen={sum(counts.values())}, keys={len(counts)})")
@@ -200,7 +251,7 @@ def _format_gate_summary(results: list[dict[str, object]], stats: dict[str, int]
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
-    root = Path(args.root or args.path).resolve()
+    root = _require_repo_dir(args.root or args.path)
     config = load_config(root, args.config)
     results = _run_gates(root, config, _parse_only(args.only))
     stats = {"matched": 0, "stale": 0}
@@ -225,7 +276,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_prune(args: argparse.Namespace) -> int:
-    root = Path(args.root or args.path).resolve()
+    root = _require_repo_dir(args.root or args.path)
     config = load_config(root, args.config)
     removed = prune_ephemeral(root, config.disk)
     for rel in removed:
@@ -240,22 +291,53 @@ def _cmd_prune(args: argparse.Namespace) -> int:
     return int(int(report["blocking_warnings"]) > 0)
 
 
-def _git_output(root: Path, *args: str) -> str:
+def _git_checked(root: Path, *args: str) -> bytes:
     completed = subprocess.run(
         ["git", "-C", str(root), *args],
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        err = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git {' '.join(args)} failed (exit {completed.returncode}): {err}")
+    return completed.stdout
+
+
+def _git_rev_parse_optional(root: Path, ref: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "-q", ref],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         check=False,
     )
-    return completed.stdout.strip() if completed.returncode == 0 else ""
+    if completed.returncode == 0:
+        return completed.stdout.strip()
+    if completed.returncode == 1:
+        return ""
+    err = completed.stderr.strip()
+    raise RuntimeError(f"git rev-parse {ref} failed (exit {completed.returncode}): {err}")
+
+
+def _git_ignorecase(root: Path) -> bool:
+    completed = subprocess.run(
+        ["git", "-C", str(root), "config", "--bool", "core.ignorecase"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    return completed.returncode == 0 and completed.stdout.strip().lower() == "true"
 
 
 def _compute_updates_digest(root: Path, updates: list[tuple[str, str]]) -> tuple[str, str]:
     entries: list[tuple[str, str]] = []
     for ref_name, new_oid in updates:
-        tree_oid = _git_output(root, "rev-parse", "--verify", "-q", f"{new_oid}^{{tree}}") or new_oid
+        if new_oid.startswith("ref:"):
+            raise RuntimeError(f"Symbolic-ref update on protected branch '{ref_name}' ({new_oid}) is blocked.")
+        tree_oid = _git_checked(root, "rev-parse", "--verify", "-q", f"{new_oid}^{{tree}}").decode("utf-8", errors="replace").strip()
         entries.append((ref_name, tree_oid))
     if len(entries) == 1:
         full = entries[0][1]
@@ -268,26 +350,28 @@ def _compute_updates_digest(root: Path, updates: list[tuple[str, str]]) -> tuple
 def _collect_protected_hits(root: Path, updates: list[tuple[str, str]], protected_files: tuple[str, ...]) -> list[str]:
     if not protected_files:
         return []
+    ignore_case = _git_ignorecase(root)
     changed: set[str] = set()
     for ref_name, new_oid in updates:
-        base_oid = _git_output(root, "rev-parse", "--verify", "-q", ref_name)
-        diff = (
-            _git_output(root, "-c", "core.quotepath=false", "diff", "--name-only", base_oid, new_oid)
+        if new_oid.startswith("ref:"):
+            raise RuntimeError(f"Symbolic-ref update on protected branch '{ref_name}' ({new_oid}) is blocked.")
+        base_oid = _git_rev_parse_optional(root, ref_name)
+        raw = (
+            _git_checked(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", base_oid, new_oid)
             if base_oid
-            else _git_output(
-                root,
-                "-c",
-                "core.quotepath=false",
-                "diff-tree",
-                "--no-commit-id",
-                "--name-only",
-                "-r",
-                "--root",
-                new_oid,
-            )
+            else _git_checked(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--root", "-z", new_oid)
         )
-        changed.update(line.strip() for line in diff.splitlines() if line.strip())
-    return [item for item in protected_files if item in changed]
+        for item in raw.split(b"\0"):
+            if not item:
+                continue
+            norm = item.decode("utf-8", errors="replace").replace("\\", "/").removeprefix("./")
+            changed.add(norm.casefold() if ignore_case else norm)
+    return [
+        p
+        for p in protected_files
+        if (norm := p.replace("\\", "/").removeprefix("./"))
+        and (norm.casefold() if ignore_case else norm) in changed
+    ]
 
 
 def _cmd_hook_evaluate(args: argparse.Namespace) -> int:
@@ -433,6 +517,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ValueError, RuntimeError, FileNotFoundError, tomllib.TOMLDecodeError, json.JSONDecodeError) as exc:
+    except (
+        ValueError,
+        RuntimeError,
+        FileNotFoundError,
+        OSError,
+        UnicodeDecodeError,
+        subprocess.CalledProcessError,
+        tomllib.TOMLDecodeError,
+        json.JSONDecodeError,
+    ) as exc:
         print(f"maxwell: error: {exc}", file=sys.stderr)
         return 2

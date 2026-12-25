@@ -140,11 +140,14 @@ def test_init_preset_ratchet_and_minimal(tmp_path: Path, capsys) -> None:
     assert main(["init", str(brown), "--preset", "ratchet", "--no-hook"]) == 0
     assert (brown / ".maxwell_baseline.json").is_file()
     assert not (brown / "doc" / "ARCHITECTURE.md").exists()
+    toml_text = (brown / "maxwell.toml").read_text(encoding="utf-8")
+    assert '"docs/architecture.md"' in toml_text
+    assert '"docs/architecture.md" = 60' in toml_text
     capsys.readouterr()
     assert main(["check", str(brown), "--strict", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["blocking_warnings"] == 0
-    assert payload["baselined_warnings"] >= 2
+    assert payload["baselined_warnings"] >= 1
 
     mini = tmp_path / "mini"
     mini.mkdir()
@@ -157,3 +160,21 @@ def test_init_preset_ratchet_and_minimal(tmp_path: Path, capsys) -> None:
     code_gate = next(g for g in mini_payload["gates"] if g["gate"] == "code")
     assert code_gate["skipped"] is True
     assert mini_payload["blocking_warnings"] == 0
+
+
+def test_cli_missing_config_missing_root_and_venv_layout(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "venvrepo"
+    repo.mkdir()
+    _init_git(repo)
+    (repo / "venv" / "lib").mkdir(parents=True)
+    (repo / "venv" / "lib" / "pkg.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "README.md").write_text("# No Python\n", encoding="utf-8")
+
+    assert main(["init", str(repo), "--no-hook"]) == 0
+    assert 'mode = "off"' in (repo / "maxwell.toml").read_text(encoding="utf-8")
+
+    assert main(["check", str(repo), "--config", "does_not_exist.toml"]) == 2
+    assert main(["check", str(tmp_path / "missing_dir"), "--only", "code,disk", "--strict"]) == 2
+    assert main(["prune", str(tmp_path / "missing_dir"), "--strict"]) == 2
+    assert main(["check", str(repo / "README.md")]) == 2
+    assert "maxwell: error:" in capsys.readouterr().err

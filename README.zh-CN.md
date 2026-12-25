@@ -6,7 +6,7 @@
 
 - **文档门禁**：全仓 `.md` 分段通配符白名单、`.gitignore` 跳过、`ignore_files`、行数上限、相对链接/锚点与 Windows/macOS/Linux 本机路径泄漏检测。
 - **磁盘门禁**：`.build/` 白名单与目录预算、`__pycache__`、临时根目录、孤立 Git 对象、大文件检测（支持 `ignore_large_files`）及防 junction 越界的安全清理 `prune`。
-- **代码门禁**：Python AST 检查（`syntax_error`、包/模块级 `dag`、`cycles`、`tokens`、`duplicates`、`complexity`、`func_lines`、可选 `file_lines`、`dead_code`）；非 Python 仓自动跳过。
+- **代码门禁**：Python AST 检查（`dag`、`cycles`、`tokens`、`duplicates`、`complexity`、`func_lines`、可选 `file_lines`、`dead_code`；`syntax_error` 始终启用）；非 Python 仓自动跳过。
 - **自定义门禁**：`[[custom_checks]]` 可接入 `ruff`、`eslint`、`tsc`、`pytest` 等任意命令。
 - **基线棘轮**：`maxwell baseline` 以行号无关语义指纹的多重集冻结存量告警，存量仓当日即可 0 阻断接入并严防新增回归。
 - **分支事务闸门**：单一高速 POSIX `/bin/sh` `reference-transaction` 钩子拦截所有改写受保护分支的本地操作，支持人工 `/dev/tty` `[y/N]` 确认与 AI 代理树哈希自检放行（单次 Python 调用、fail-closed、支持多分支原子校验）。

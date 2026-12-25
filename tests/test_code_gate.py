@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 
 from maxwell.code_gate import check_code
 from maxwell.config import CodeConfig
@@ -208,3 +209,32 @@ def test_skip_dirs_pruning_and_overlapping_source_roots(tmp_path: Path, monkeypa
     assert res["metrics"]["packages"] == ["pkg"]
     assert res["metrics"]["file_count"] == 2
     assert all("ignored_dir" not in p.parts for p in scanned)
+
+
+def test_dead_code_annotated_all_and_modern_typing(tmp_path: Path) -> None:
+    _write(tmp_path, "src/pkg/__init__.py", "")
+    _write(tmp_path, "src/pkg/defs.py", "class Bound: pass\nclass GenericBase: pass\nclass AliasT: pass\nclass ParamB: pass\n")
+    body = (
+        "from __future__ import annotations\n"
+        "from typing import TypeVar\n"
+        "from pkg.defs import Bound, GenericBase, AliasT, ParamB\n"
+        "__all__: list[str] = ['_exported']\n"
+        "def _exported():\n"
+        "    return 1\n"
+        "T = TypeVar('T', bound='Bound')\n"
+        "class Sub(list['GenericBase']):\n"
+        "    pass\n"
+    )
+    if sys.version_info >= (3, 12):
+        body += (
+            "type MyAlias = 'AliasT'\n"
+            "def generic_fn[U: 'ParamB'](x: U) -> U:\n"
+            "    return x\n"
+        )
+    _write(tmp_path, "src/pkg/mod.py", body)
+    res = check_code(tmp_path, CodeConfig(rules=("dead_code",)))
+    unused_imp = {i["name"] for i in res["metrics"]["unused_imports"]}
+    unused_priv = {i["function"] for i in res["metrics"]["unused_private_functions"]}
+    expected_unused = set() if sys.version_info >= (3, 12) else {"AliasT", "ParamB"}
+    assert unused_imp == expected_unused
+    assert unused_priv == set()

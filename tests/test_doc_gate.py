@@ -127,3 +127,23 @@ def test_doc_warn_mode_and_ignore_files(tmp_path: Path) -> None:
     assert res["blocking_warnings"] == 0
     assert res["checks"][0]["target"] == "NOTES.md"
     assert res["checks"][0]["blocking"] is False
+
+
+def test_markdown_fence_and_double_backtick_parsing(tmp_path: Path) -> None:
+    _put(
+        tmp_path,
+        "README.md",
+        (
+            "```code``` is inline and must not swallow the rest\n"
+            "``[ignored](missing_double.md)``\n"
+            "```md\n"
+            "    ```\n"
+            "[still_fenced](missing_inside.md)\n"
+            "```\n"
+            "[real_broken](missing_after.md)\n"
+        ),
+    )
+    res = check_docs(tmp_path, DocsConfig(line_limits={}))
+    msgs = [str(c["message"]) for c in res["checks"] if c["rule"] == "broken_link"]
+    assert len(msgs) == 1
+    assert "missing_after.md" in msgs[0]

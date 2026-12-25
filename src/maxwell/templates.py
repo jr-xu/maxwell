@@ -127,14 +127,32 @@ ack_env_var = "MAIN_CHECKLIST_ACK"
 {checklist_block}"""
 
 
-def _source_layout_block(*, has_python_src: bool, flat_layout: bool) -> tuple[str, str]:
+def _source_layout_block(*, has_python_src: bool, flat_layout: bool) -> tuple[str, str, str]:
     if has_python_src and flat_layout:
         return (
             '["."]',
-            '\nskip_dirs = ["__pycache__", ".git", ".venv", ".build", '
-            '"node_modules", "dist", "build", "tests", "scripts", "data", "frontend"]',
+            '\nskip_dirs = ["__pycache__", ".git", ".venv", "venv", "env", ".build", '
+            '"node_modules", "dist", "build", "tests", "scripts", "data", "frontend", "docs", "doc"]',
+            '["."]',
         )
-    return ('["src"]' if has_python_src else "[]", "")
+    return ('["src"]' if has_python_src else "[]", "", '["src", "tests", "scripts"]')
+
+
+def _docs_allowlist_and_arch_key(preset: str, alt_arch_doc: str | None) -> tuple[str, str]:
+    allowed_md = [
+        "AGENTS.md",
+        "README.md",
+        "doc/*.md",
+        "doc/prd/*.md",
+        "doc/evidence/README.md",
+        "doc/evidence/*/*.md",
+    ]
+    arch_limit_key = "doc/ARCHITECTURE.md"
+    if preset == "ratchet" and alt_arch_doc:
+        if alt_arch_doc not in allowed_md:
+            allowed_md.append(alt_arch_doc)
+        arch_limit_key = alt_arch_doc
+    return ",\n".join(f'    {json.dumps(item, ensure_ascii=False)}' for item in allowed_md), arch_limit_key
 
 
 def render_config_toml(
@@ -144,6 +162,7 @@ def render_config_toml(
     preset: str = "strict",
     lang: str = "en",
     detected_protected: tuple[str, ...] | None = None,
+    alt_arch_doc: str | None = None,
 ) -> str:
     if preset not in VALID_PRESETS:
         raise ValueError(f"Unsupported preset: {preset!r} (expected one of {VALID_PRESETS})")
@@ -160,17 +179,16 @@ def render_config_toml(
         return _minimal_config_toml(protected, checklist_block)
 
     baseline_block = '\n[baseline]\nfile = ".maxwell_baseline.json"\n' if preset == "ratchet" else ""
-    source_roots, skip_block = _source_layout_block(has_python_src=has_python_src, flat_layout=flat_layout)
+    source_roots, skip_block, pycache_roots = _source_layout_block(
+        has_python_src=has_python_src,
+        flat_layout=flat_layout,
+    )
     code_mode = "strict" if has_python_src else "off"
+    allowed_md_lines, arch_limit_key = _docs_allowlist_and_arch_key(preset, alt_arch_doc)
     return f"""[docs]
 mode = "strict"
 allowed_md = [
-    "AGENTS.md",
-    "README.md",
-    "doc/*.md",
-    "doc/prd/*.md",
-    "doc/evidence/README.md",
-    "doc/evidence/*/*.md",
+{allowed_md_lines},
 ]
 check_links = true
 check_local_paths = true
@@ -180,7 +198,7 @@ ignore_files = []
 [docs.line_limits]
 "AGENTS.md" = 55
 "README.md" = 120
-"doc/ARCHITECTURE.md" = 60
+{json.dumps(arch_limit_key, ensure_ascii=False)} = 60
 
 [code]
 mode = "{code_mode}"
@@ -203,7 +221,7 @@ mode = "strict"
 build_dir = ".build"
 allowed_build_entries = ["pytest-cache", "pytest-temp", "acceptance-data"]
 build_limit_mb = 1024.0
-pycache_roots = ["src", "tests", "scripts"]
+pycache_roots = {pycache_roots}
 ephemeral_root_dirs = [".pytest_cache", ".tmp"]
 check_git_garbage = true
 max_tracked_file_kb = 1024.0

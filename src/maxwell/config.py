@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import fnmatch
+from functools import lru_cache
+import math
 import os
 from pathlib import Path
 import re
@@ -106,14 +108,44 @@ DEFAULT_CODE_SKIP = (
 
 
 def is_junction_path(path: Path | str) -> bool:
-    """Return True for Windows NTFS junctions without crashing on Python 3.11."""
+    """Return True for Windows NTFS junctions on Python 3.11+."""
     fn = getattr(os.path, "isjunction", None)
-    return bool(fn(path)) if fn is not None else False
+    if fn is not None:
+        try:
+            return bool(fn(path))
+        except OSError:
+            return False
+    if sys.platform != "win32":
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    tag = getattr(st, "st_reparse_tag", 0)
+    if tag:
+        return tag == mount_tag
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_attr) and not os.path.islink(path)
+
+
+def _make_writable(path: Path | str) -> None:
+    try:
+        if sys.platform == "win32":
+            os.chmod(path, stat.S_IWRITE)
+            return
+        st = os.lstat(path)
+        mode = stat.S_IMODE(st.st_mode) | stat.S_IWUSR
+        if stat.S_ISDIR(st.st_mode):
+            mode |= stat.S_IRUSR | stat.S_IXUSR
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 def _on_rm_error(func: Any, path: str, _exc: Any) -> None:
     try:
-        os.chmod(path, stat.S_IWRITE)
+        _make_writable(path)
         func(path)
     except OSError:
         pass
@@ -131,10 +163,11 @@ def safe_rmtree(path: Path) -> None:
         else:
             shutil.rmtree(path, onerror=_on_rm_error)
     else:
-        os.chmod(path, stat.S_IWRITE)
+        _make_writable(path)
         path.unlink(missing_ok=True)
 
 
+@lru_cache(maxsize=2048)
 def _match_segments(
     parts: tuple[str, ...],
     pat_parts: tuple[str, ...],
@@ -169,6 +202,15 @@ def match_glob_path(rel_posix: str, pattern: str) -> bool:
 def _validate_mode(mode: str, label: str = "mode") -> None:
     if mode not in VALID_MODES:
         raise ValueError(f"Expected {label} in {VALID_MODES}, got {mode!r}")
+
+
+def _validate_positive_float(value: float, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Expected positive number for '{label}'")
+    num = float(value)
+    if not math.isfinite(num) or num <= 0:
+        raise ValueError(f"Expected finite '{label}' > 0, got {num}")
+    return num
 
 
 def _validate_branch_name(raw: str) -> str:
@@ -262,6 +304,10 @@ class DiskConfig:
 
     def __post_init__(self) -> None:
         _validate_mode(self.mode, "disk.mode")
+        _validate_positive_float(self.build_limit_mb, "disk.build_limit_mb")
+        _validate_positive_float(self.max_tracked_file_kb, "disk.max_tracked_file_kb")
+        for key, value in self.dir_budgets.items():
+            _validate_positive_float(value, f"disk.dir_budgets.{key}")
 
     @property
     def enabled(self) -> bool:
@@ -282,8 +328,7 @@ class CustomCheckConfig:
             raise ValueError("custom_checks requires non-empty 'name'")
         if not self.command:
             raise ValueError(f"custom_checks[{self.name}] requires non-empty 'command'")
-        if self.timeout_sec <= 0:
-            raise ValueError(f"Expected 'custom_checks[{self.name}].timeout_sec' > 0, got {self.timeout_sec}")
+        _validate_positive_float(self.timeout_sec, f"custom_checks[{self.name}].timeout_sec")
 
 
 @dataclass(frozen=True)
@@ -370,6 +415,8 @@ def _float_val(raw: dict[str, Any], key: str, default: float, *, positive: bool 
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"Expected number for '{key}'")
     num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"Expected finite number for '{key}', got {num}")
     if positive and num <= 0:
         raise ValueError(f"Expected '{key}' > 0, got {num}")
     return num
@@ -505,9 +552,7 @@ def _parse_disk(section: dict[str, Any]) -> DiskConfig:
             raise ValueError("Expected table for 'disk.dir_budgets'")
         budgets = {}
         for k, v in raw_budgets.items():
-            if not isinstance(v, (int, float)) or isinstance(v, bool) or float(v) <= 0:
-                raise ValueError(f"Expected positive number for 'disk.dir_budgets.{k}', got {v!r}")
-            budgets[str(k)] = float(v)
+            budgets[str(k)] = _validate_positive_float(v, f"disk.dir_budgets.{k}")
     return DiskConfig(
         mode=_mode_val(section, base.mode, "disk"),
         build_dir=_str_val(section, "build_dir", base.build_dir),
@@ -589,9 +634,14 @@ def _parse_main_gate(section: dict[str, Any]) -> MainGateConfig:
 
 def load_config(root: Path, config_path: Path | None = None) -> MaxwellConfig:
     """Load ``maxwell.toml`` from ``root`` (or explicit path), falling back to defaults."""
-    target = config_path if config_path is not None else Path(root) / CONFIG_FILENAME
-    if not target.is_file():
-        return MaxwellConfig()
+    if config_path is not None:
+        target = config_path if config_path.is_absolute() else (Path(root) / config_path).resolve()
+        if not target.is_file():
+            raise FileNotFoundError(f"Config file not found: {target}")
+    else:
+        target = Path(root) / CONFIG_FILENAME
+        if not target.is_file():
+            return MaxwellConfig()
     data = tomllib.loads(target.read_text(encoding="utf-8-sig"))
     _reject_unknown_keys(data, _TOP_LEVEL_KEYS, "maxwell.toml")
     return MaxwellConfig(
